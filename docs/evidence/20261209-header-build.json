@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "operator_reported_header_and_build",
+  "candidate_source_sha": "9f3c0462b8885789ac61c03416196ff271c504fd",
+  "reference_source_sha": "807d81acad0eef16bf07fd2b15bc2c502b68e5e3",
+  "model_sha256_prior_inventory": "9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956",
+  "header": {
+    "file_bytes": 66253568128,
+    "tensor_count": 912,
+    "architecture": "qwen4exp",
+    "block_count": 41,
+    "embedding_length": 2048,
+    "expert_count": 256,
+    "expert_used_count": 8,
+    "nextn_predict_layers": 1,
+    "alignment": 16384,
+    "data_start": 11026432,
+    "type_counts": {
+      "F32": 335,
+      "Q4_K": 123,
+      "BF16": 454
+    },
+    "ngram": {
+      "name": "per_layer_token_embd.weight",
+      "dims": [
+        128,
+        160003584
+      ],
+      "offset": 24378802176,
+      "bytes": 40960917504,
+      "type": "BF16"
+    },
+    "known_payload_bytes": 65337236992,
+    "known_last_tensor_end": 65350746112,
+    "trailing_bytes": 902822016,
+    "full_span_validation": true
+  },
+  "build": {
+    "reference": {
+      "status": "pass",
+      "sha256": {
+        "ds4": "cc05ca6d1e343265309a728687e26ff0c5a0be327c8348c19219c0575ef8f6fc",
+        "ds4-server": "dae35e377d48fa43e118f6cc501c15701a283ca792ef60abbc860163220d586d",
+        "ds4-bench": "305a9bb5689b47be03f1820f3c77b65a6df84326ef115cdbf38921e0f3e4b088",
+        "ds4-eval": "951f5145d53cad137cce6f3d84a891fa2293c9e822bb4be231f06433559bba97"
+      }
+    },
+    "candidate": {
+      "status": "pass",
+      "sha256": {
+        "ds4": "3e5e1af6f7f9261c00b264eee3f58c05ea03bb000b7a4681f1ef9ee06dc2aa3a",
+        "ds4-server": "e64e04676776683116cf765a9f0a4b6d140e14388e045fb4783f845cd57ff32b",
+        "ds4-bench": "1abebc8ad56e953c40c2f183adb0f7dbbdca2e81ee55ca0f42df876c814d5183",
+        "ds4-eval": "9367da4c8513701f75b5b4104e037992ae41b85d71f939fd26453121a2384a2d"
+      }
+    }
+  },
+  "limitations": [
+    "operator report, not independent runner readback",
+    "trailing bytes unexplained; publisher checksum not verified",
+    "toolchain file not supplied",
+    "no inference or pressure qualification"
+  ]
+}

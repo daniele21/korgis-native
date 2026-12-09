@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Exclusive operator-run, fixed-artifact A/B baseline. No model downloads."""
+import argparse
+import csv
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import re
+import signal
+import statistics
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+PIN = "807d81acad0eef16bf07fd2b15bc2c502b68e5e3"
+CANDIDATE = "9f3c0462b8885789ac61c03416196ff271c504fd"
+MODEL_BYTES = 66253568128
+SWAP_LIMIT = 64 * 1024**2
+EVIDENCE = ROOT / "docs/evidence/20261209-header-build.json"
+
+def command(*args):
+    return subprocess.check_output(args, text=True, timeout=8, stderr=subprocess.STDOUT).strip()
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else old_digest(f)
+
+def old_digest(f):
+    h = hashlib.sha256()
+    for chunk in iter(lambda: f.read(1024*1024), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+def host():
+    level = int(command("sysctl", "-n", "kern.memorystatus_vm_pressure_level"))
+    raw = command("sysctl", "-n", "vm.swapusage")
+    m = re.search(r"used\s*=\s*([0-9.]+)\s*([KMGT])", raw)
+    if not m:
+        raise RuntimeError("unrecognized swap counter")
+    swap = round(float(m[1]) * 1024**("KMGT".index(m[2])+1))
+    return {"pressure_level":level, "swap_used_bytes":swap}
+
+def guard(initial):
+    h = host()
+    if h["pressure_level"] != 1:
+        raise RuntimeError("non-normal memory pressure: "+str(h))
+    if h["swap_used_bytes"] - initial["swap_used_bytes"] > SWAP_LIMIT:
+        raise RuntimeError("swap growth exceeds 64 MiB: "+str(h))
+    return h
+
+def stop(proc):
+    if proc.poll() is not None: return
+    os.killpg(proc.pid, signal.SIGTERM)
+    try: proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2, allow_nan=False)+"\n")
+
+def parse_csv(path, frontier, tokens):
+    with path.open(newline="") as f:
+        rows=list(csv.DictReader(f))
+    if len(rows)!=1: raise RuntimeError("expected exactly one native CSV row")
+    r=rows[0]
+    for k in ("ctx_tokens","prefill_tokens"):
+        if int(r[k])!=frontier: raise RuntimeError("frontier mismatch")
+    if int(r["gen_tokens"])!=tokens: raise RuntimeError("generation length mismatch")
+    result={k:float(r[k]) for k in ("prefill_tps","gen_tps","gen_first_ms","gen_steady_tps")}
+    if not all(math.isfinite(v) and v>0 for v in result.values()):
+        raise RuntimeError("invalid native metrics")
+    return result
+
+def parity(a,b):
+    if len(a["decode_hashes"])!=16 or len(b["decode_hashes"])!=16:
+        raise RuntimeError("missing decode hashes")
+    if a["decode_hashes"]!=b["decode_hashes"]:
+        raise RuntimeError("decode logits hash mismatch")
+    if a["frontier_logits_sha256"]!=b["frontier_logits_sha256"]:
+        raise RuntimeError("frontier logits mismatch")
+
+def run_case(arm, build, model, fixture, out, frontier, tokens, diagnostic, initial):
+    out.mkdir()
+    logs=out/"logits"
+    logs.mkdir()
+    env={k:v for k,v in os.environ.items() if not k.startswith("DS4_")}
+    cmd=["/usr/bin/time","-l",str(build/"ds4-bench"),"--metal","-m",str(model),"--ssd-streaming",
+         "--prompt-file",str(fixture),"--ctx-start",str(frontier),"--ctx-max",str(frontier),
+         "--ctx-alloc","2048","--gen-tokens",str(tokens),"--teacher-forced-decode",
+         "--csv",str(out/"native.csv")]
+    if diagnostic:
+        env["DS4_BENCH_DECODE_LOGITS_HASH"]="1"
+        cmd += ["--dump-frontier-logits-dir",str(logs)]
+    samples=[]
+    started=time.monotonic()
+    proc=None
+    with (out/"native.log").open("w") as log:
+        try:
+            samples.append(guard(initial))
+            proc=subprocess.Popen(cmd,cwd=build,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            while proc.poll() is None:
+                time.sleep(1)
+                samples.append(guard(initial))
+                if time.monotonic()-started>600:
+                    raise RuntimeError("case timeout")
+            if proc.returncode: raise RuntimeError("native exit "+str(proc.returncode))
+            samples.append(guard(initial))
+        finally:
+            if proc is not None: stop(proc)
+            write_json(out/"host-samples.json",samples)
+    raw=(out/"native.log").read_text(errors="replace")
+    rss=re.findall(r"^\s*(\d+)\s+maximum resident set size",raw,re.M)
+    footprint=re.findall(r"^\s*(\d+)\s+peak memory footprint",raw,re.M)
+    result={"arm":arm,"frontier":frontier,"generation":tokens,"diagnostic":diagnostic,
+            "wall_seconds":time.monotonic()-started,"metrics":parse_csv(out/"native.csv",frontier,tokens),
+            "peak_rss_bytes":int(rss[-1]) if rss else None,
+            "peak_footprint_bytes":int(footprint[-1]) if footprint else None,
+            "swap_growth_bytes":max(x["swap_used_bytes"] for x in samples)-initial["swap_used_bytes"],
+            "pressure_levels":sorted(set(x["pressure_level"] for x in samples)),
+            "cache_requested":"auto","cache_effective_bytes":None,"os_cache_state":"unknown",
+            "logical_read_bytes":None,"physical_read_bytes":None,"http_ttft_ms":None}
+    if diagnostic:
+        hashes=re.findall(r"decode-hash frontier=(\d+) step=(\d+) ([0-9a-f]{16})",raw)
+        if [(int(x),int(y)) for x,y,_ in hashes]!=[(frontier,i) for i in range(tokens)]:
+            raise RuntimeError("missing/unexpected decode hash positions")
+        doc=json.loads((logs/f"frontier_{frontier:06d}.logits.json").read_text())
+        if doc["frontier_tokens"]!=frontier or len(doc["logits"])!=248320:
+            raise RuntimeError("unexpected frontier logits shape")
+        result["decode_hashes"]=[h for _,_,h in hashes]
+        result["frontier_logits_sha256"]=hashlib.sha256(json.dumps(doc["logits"],separators=(",",":")).encode()).hexdigest()
+    write_json(out/"result.json",result)
+    print(f"{arm} ctx={frontier} diagnostic={diagnostic}: {result['metrics']}",flush=True)
+    return result
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--build-dir",type=Path,required=True)
+    p.add_argument("--model",type=Path,required=True)
+    p.add_argument("--out",type=Path,required=True)
+    p.add_argument("--quiet-host",action="store_true",required=True,help="operator confirms no other inference/build/hash/SSD-heavy job")
+    p.add_argument("--repeats",type=int,choices=(1,3,5),default=3)
+    a=p.parse_args()
+    if platform.system()!="Darwin" or platform.machine()!="arm64": p.error("Apple Silicon required")
+    build=a.build_dir.resolve()
+    model=a.model.resolve()
+    fixture=(ROOT/"speed-bench/promessi_sposi.txt").resolve()
+    e=json.loads(EVIDENCE.read_text())
+    if not model.is_file() or model.stat().st_size!=MODEL_BYTES: p.error("model size mismatch")
+    for arm,rev in (("reference",PIN),("candidate",CANDIDATE)):
+        if (build/f"{arm}.source-sha.txt").read_text().strip()!=rev: p.error("source identity mismatch")
+        if digest(build/arm/"ds4-bench")!=e["build"][arm]["sha256"]["ds4-bench"]: p.error("binary identity mismatch")
+    # Same operator-verified GGUF by size/path; no full rehash here.
+    lock_path=Path.home()/".korgis-native-baseline.lock"
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        for name in ("ds4","ds4-server","ds4-bench","ds4-eval","llama-server","llama-cli"):
+            check=subprocess.run(["pgrep","-x",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            if check.returncode!=1: raise RuntimeError("busy host or failed process check: "+name)
+        initial=host()
+        guard(initial)
+        out=a.out.resolve()
+        out.mkdir(parents=True,exist_ok=False)
+        report={"schema_version":1,"kind":"preliminary_native_baseline","source_sha":{"reference":PIN,"candidate":CANDIDATE},
+                "model_sha256_prior_inventory":e["model_sha256_prior_inventory"],
+                "model_hash_reverified":False,"fixture_sha256":digest(fixture),"initial_host":initial,
+                "repeats":a.repeats,"runs":[],"status":"incomplete",
+                "limitations":["manual host exclusivity; lock is repository-local cooperative only","teacher-forced decode; not HTTP or MCB","auto cache effective bytes not parsed; inspect logs","no independent physical SSD/GPU counters","diagnostic runs excluded from performance"]}
+        def case(arm,frontier,tokens,diagnostic,index):
+            r=run_case(arm,build/arm,model,fixture,out/f"{index:02d}-{arm}-{frontier}",frontier,tokens,diagnostic,initial)
+            report["runs"].append(r)
+            write_json(out/"summary.json",report)
+            return r
+        try:
+            parity(case("reference",512,16,True,0),case("candidate",512,16,True,1))
+            report["numeric_canary"]="exact"
+            i=2
+            for frontier in (128,512,1024):
+                for rep in range(a.repeats):
+                    order=("reference","candidate") if (rep+(frontier==512))%2==0 else ("candidate","reference")
+                    for arm in order:
+                        case(arm,frontier,64,False,i)
+                        i+=1
+            report["aggregate"]={}
+            for frontier in (128,512,1024):
+                arms={}
+                for arm in ("reference","candidate"):
+                    rows=[r["metrics"] for r in report["runs"] if not r["diagnostic"] and r["frontier"]==frontier and r["arm"]==arm]
+                    arms[arm]={k:{"median":statistics.median(r[k] for r in rows),"min":min(r[k] for r in rows),"max":max(r[k] for r in rows)} for k in rows[0]}
+                report["aggregate"][str(frontier)]=arms
+            report["status"]="measurements_complete_review_required"
+        except (Exception,KeyboardInterrupt) as exc:
+            report["status"]="stopped"
+            report["error"]=str(exc)
+            raise
+        finally:
+            write_json(out/"summary.json",report)
+            print("KN_BASELINE_SUMMARY="+str(out/"summary.json"),flush=True)
+
+if __name__=="__main__":
+    try: main()
+    except (Exception,KeyboardInterrupt) as exc:
+        print("KN_BASELINE_STOP:",exc,file=sys.stderr)
+        sys.exit(1)
