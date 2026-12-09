@@ -1,7 +1,7 @@
 # Execution board
 
 Last updated: 2026-12-09  
-Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. No implementation task is completed yet.
+Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. Candidate source import verified; physical provenance and inference remain unqualified.
 
 ## Working model
 
@@ -11,11 +11,11 @@ State: READY (dependencies met), BLOCKED (dependency or explicit blocker), ACTIV
 
 | ID | Task | Dependencies | Lane / write scope | Initial state | Exit evidence |
 |---|---|---|---|---|---|
-| KN-00 | Source import and provenance | — | source owner; Git history, upstream ref, licenses | READY | Original upstream commit reachable; history/notices preserved; local revision confirmed; no model blobs; reproducible source tree |
-| KN-01 | Audit DS4 dependency graph | — | architecture; read-only audit + docs/audit | READY | Map Qwen graph, Metal, storage, server, transitive model/platform links and safe extraction boundaries |
-| KN-02 | Define benchmark protocol & result schema | — | evidence; benchmarks tooling/design | READY | Fixed manifest, A/B protocol, host guard criteria, raw metrics schema, aggregation, acceptance |
-| KN-03 | Runner and build/test automation design | — | infra; scripts/CI design, no physical run | READY | Trusted owner dispatch, isolated build dirs, run-owned lifecycle, resource lock, hosted vs physical lanes |
-| KN-04 | Reference artifact and local environment inventory | — | artifact/host; read-only local manifest | READY | Verified path supplied privately, GGUF hash/size/layout, current ds4 revision/hash, chip/OS/SSD, no download |
+| KN-00 | Source import and provenance | — | source owner; Git history, upstream ref, licenses | REVIEW | Original upstream commit reachable; history/notices preserved; local revision confirmed; no model blobs; reproducible source tree |
+| KN-01 | Audit DS4 dependency graph | — | architecture; read-only audit + docs/audit | REVIEW | Map Qwen graph, Metal, storage, server, transitive model/platform links and safe extraction boundaries |
+| KN-02 | Define benchmark protocol & result schema | — | evidence; benchmarks tooling/design | REVIEW | Fixed manifest, A/B protocol, host guard criteria, raw metrics schema, aggregation, acceptance |
+| KN-03 | Runner and build/test automation design | — | infra; scripts/CI design, no physical run | REVIEW | Trusted owner dispatch, isolated build dirs, run-owned lifecycle, resource lock, hosted vs physical lanes |
+| KN-04 | Reference artifact and local environment inventory | — | artifact/host; read-only local manifest | BLOCKED | Verified path supplied privately, GGUF hash/size/layout, current ds4 revision/hash, chip/OS/SSD, no download |
 | KN-05 | Build unmodified imported DS4 | KN-00, KN-03 | build; upstream Makefile/CI adapter | BLOCKED | Apple arm64 build, exact identities, CLI/server/bench/eval, available synthetic checks |
 | KN-06 | Numerical and API parity harness | KN-00, KN-02 | correctness; tests/fixtures | BLOCKED | Reference logits/tokenizer/templates, deterministic sampling, session reuse, SSE and MTP off/on cases |
 | KN-07 | Host telemetry and benchmark harness | KN-02, KN-03 | telemetry; bench tooling | BLOCKED | Peak footprint, pressure/swap, TTFT/prefill/decode, available SSD/GPU counters, cleanup; tested with fixtures |
@@ -115,3 +115,11 @@ Wave 4 — second model and Korgis integration may develop independently once th
 At every PR or campaign record: task ID, hypothesis/scope, dependencies, exact base/head, artifacts/results, PASS/FAIL/BLOCKED, regressions, next ready work, and any changed gate. Attach evidence links; keep large raw artifacts outside Git. Only update DONE when checks actually ran at the exact candidate and review/integration requirements are met.
 
 First coordination checkpoint: KN-00 through KN-04, then dispatch KN-05/06/07 as dependencies become ready. No need to wait for unrelated work. No implementation, benchmark or runner workflow has been executed by this planning commit.
+
+## Wave 0 checkpoint — 2026-12-09
+- KN-00: hosted import [run 48322189382](https://github.com/daniele21/korgis-native/actions/runs/48322189382) SUCCESS; exact upstream ref verified. Candidate merges planning parent fac51b08c112761c679056752ddeb3e971c8e931 with upstream 807d81acad0eef16bf07fd2b15bc2c502b68e5e3; byte-preserving overlay, original README archived. REVIEW until local checkout/binary/artifact lineage reconciled.
+- KN-01: [initial audit](audit/DS4-DEPENDENCIES.md) REVIEW; expanded native symbol/call map pending.
+- KN-02: [protocol](BENCHMARK-PROTOCOL.md) and [schema](../benchmarks/result.schema.json) REVIEW; correctness and harness implementation/validation still pending.
+- KN-03: [runner design](RUNNER-DESIGN.md) REVIEW; korgis-native absent from central allowlist; no permission mutation, physical dispatch blocked. Hosted candidate build is preliminary only, independent of physical G0/G1.
+- KN-04: [inventory](LOCAL-INVENTORY.md) script prepared; BLOCKED pending physical read-only evidence. No model downloaded.
+- KN-05: preliminary hosted build requested on integration branch; physical provenance/build qualification remains BLOCKED until dependencies clear. No code has been refactored.

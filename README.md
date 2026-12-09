@@ -4,7 +4,7 @@
 
 A planned low-level, Metal-first inference engine for selected local AI models, derived from [DwarfStar (DS4)](https://github.com/antirez/ds4). The first target is Qwen4-35B-A3B on a 32 GiB Apple Silicon Mac, using the existing Antirez routed Q4_K/BF16 GGUF.
 
-**Status: planning only.** No inference implementation, benchmark result or model-support claim is established by this repository yet.
+**Status: imported reference candidate; not yet qualified.** This branch preserves the DS4 implementation at the pinned revision. No physical benchmark or supported-model claim has been established by Korgis Native.
 
 ## Mission
 
@@ -15,6 +15,10 @@ Own the native execution path: model graphs, Metal kernels, tensor residency, SS
 - [Technical roadmap and decision gates](docs/ROADMAP.md)
 - [Live execution board and dependency graph](docs/EXECUTION.md)
 - [Contributor/agent operating rules](AGENTS.md)
+
+## Upstream reference
+
+[Original DS4 README](docs/upstream/DS4-README.md). Native source is retained unchanged for baseline comparison.
 
 ## Provenance
 
