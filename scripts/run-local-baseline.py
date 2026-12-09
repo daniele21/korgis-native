@@ -12,6 +12,7 @@ import platform
 import re
 import signal
 import statistics
+import struct
 import subprocess
 import sys
 import time
@@ -36,14 +37,117 @@ def old_digest(f):
         h.update(chunk)
     return h.hexdigest()
 
+def parse_swap_binary(raw):
+    # Darwin xsw_usage: total, available, used, page size, encrypted.
+    # Apple Silicon is little-endian. Reject unknown layouts, not guess.
+    if len(raw) != struct.calcsize("<QQQII"):
+        raise ValueError(f"unexpected xsw_usage size: {len(raw)}")
+    total, available, used, pagesize, encrypted = struct.unpack("<QQQII", raw)
+    if available > total or used > total or available + used != total:
+        raise ValueError("inconsistent xsw_usage byte counters")
+    if pagesize not in (0, 4096, 16384, 65536) or encrypted not in (0, 1):
+        raise ValueError("unexpected xsw_usage fields")
+    if pagesize == 0 and total != 0:
+        raise ValueError("invalid active swap page size")
+    return used
+
+def parse_swap_text(raw):
+    matches = re.findall(
+        r"\bused\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*(bytes?|[kmgt](?:i?b)?|b)?(?=\s|[,;)]|$)",
+        raw, re.IGNORECASE,
+    )
+    if len(matches) != 1:
+        raise ValueError("missing or ambiguous swap used field")
+    value, unit = matches[0]
+    value = float(value.replace(",", "."))
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("invalid swap value")
+    if not unit and value != 0:
+        raise ValueError("nonzero swap value has no unit")
+    unit = unit.lower()
+    power = {"k": 1, "m": 2, "g": 3, "t": 4}.get(unit[:1], 0)
+    return round(value * 1024**power)
+
+def swap_used():
+    # Prefer raw byte counters over rounded, locale-dependent sysctl text.
+    env = dict(os.environ, LC_ALL="C", LANG="C")
+    try:
+        raw = subprocess.check_output(
+            ["/usr/sbin/sysctl", "-b", "vm.swapusage"], timeout=8,
+            stderr=subprocess.PIPE, env=env,
+        )
+        return parse_swap_binary(raw), "sysctl_binary"
+    except (OSError, ValueError, subprocess.SubprocessError) as binary_error:
+        try:
+            raw = subprocess.check_output(
+                ["/usr/sbin/sysctl", "vm.swapusage"], text=True, timeout=8,
+                stderr=subprocess.STDOUT, env=env,
+            ).strip()
+            return parse_swap_text(raw), "sysctl_text"
+        except (OSError, ValueError, subprocess.SubprocessError) as text_error:
+            raise RuntimeError(
+                f"unrecognized swap counter; binary={binary_error}; "
+                f"text={text_error}; raw={locals().get('raw', None)!r}"
+            ) from text_error
+
 def host():
     level = int(command("sysctl", "-n", "kern.memorystatus_vm_pressure_level"))
-    raw = command("sysctl", "-n", "vm.swapusage")
-    m = re.search(r"used\s*=\s*([0-9.]+)\s*([KMGT])", raw)
-    if not m:
-        raise RuntimeError("unrecognized swap counter")
-    swap = round(float(m[1]) * 1024**("KMGT".index(m[2])+1))
-    return {"pressure_level":level, "swap_used_bytes":swap}
+    swap, source = swap_used()
+    return {"pressure_level":level, "swap_used_bytes":swap, "swap_source":source}
+
+def self_test():
+    import unittest
+    from unittest.mock import patch
+
+    class SwapTests(unittest.TestCase):
+        def test_binary(self):
+            self.assertEqual(parse_swap_binary(struct.pack("<QQQII", 0, 0, 0, 16384, 1)), 0)
+            self.assertEqual(parse_swap_binary(struct.pack("<QQQII", 2**30, 2**29, 2**29, 16384, 1)), 2**29)
+        def test_binary_invalid(self):
+            for raw in (b"", b"\0"*24, struct.pack("<QQQII", 1, 0, 2, 16384, 1),
+                        struct.pack("<QQQII", 100, 0, 20, 16384, 1)):
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    parse_swap_binary(raw)
+        def test_text_formats(self):
+            for raw, expected in (
+                ("total = 0.00M  used = 0.00M  free = 0.00M", 0),
+                ("vm.swapusage: total = 0 used = 0 free = 0", 0),
+                ("used = 0 bytes", 0),
+                ("used = 0.00 B", 0),
+                ("used = 1.5GiB", 1610612736),
+                ("used = 64m", 67108864),
+                ("used: 0,50 MB", 524288),
+                ("used = 4096 bytes", 4096),
+            ):
+                with self.subTest(raw=raw):
+                    self.assertEqual(parse_swap_text(raw), expected)
+        def test_text_invalid(self):
+            for raw in ("unknown", "unused = 0M", "used = -1M", "used = 1",
+                        "used = 5X", "used = 0M used = 1M", "used = 1..2M"):
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    parse_swap_text(raw)
+        def test_fallback(self):
+            with patch("subprocess.check_output", side_effect=[b"", "used = 0 bytes"]):
+                self.assertEqual(swap_used(), (0, "sysctl_text"))
+        def test_missing_fails_closed(self):
+            with patch("subprocess.check_output", side_effect=[b"", "unknown"]):
+                with self.assertRaisesRegex(RuntimeError, "unrecognized swap counter"):
+                    swap_used()
+        def test_guard(self):
+            initial = {"pressure_level": 1, "swap_used_bytes": 0}
+            for h in ({"pressure_level": 2, "swap_used_bytes": 0},
+                      {"pressure_level": 1, "swap_used_bytes": SWAP_LIMIT+1}):
+                with patch(__name__+".host", return_value=h):
+                    with self.assertRaises(RuntimeError):
+                        guard(initial)
+            with patch(__name__+".host", return_value=initial):
+                self.assertEqual(guard(initial), initial)
+
+    result = unittest.TextTestRunner(verbosity=2).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(SwapTests))
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    print("KN_SWAP_PARSER_SELFTEST=PASS")
 
 def guard(initial):
     h = host()
@@ -139,6 +243,16 @@ def run_case(arm, build, model, fixture, out, frontier, tokens, diagnostic, init
     return result
 
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        return
+    if sys.argv[1:] == ["--host-check"]:
+        if platform.system()!="Darwin" or platform.machine()!="arm64":
+            raise RuntimeError("Apple Silicon required")
+        initial=host()
+        print(json.dumps(guard(initial), indent=2))
+        print("KN_HOST_CHECK=PASS")
+        return
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build-dir",type=Path,required=True)
     p.add_argument("--model",type=Path,required=True)
@@ -162,10 +276,16 @@ def main():
         for name in ("ds4","ds4-server","ds4-bench","ds4-eval","llama-server","llama-cli"):
             check=subprocess.run(["pgrep","-x",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             if check.returncode!=1: raise RuntimeError("busy host or failed process check: "+name)
-        initial=host()
-        guard(initial)
         out=a.out.resolve()
         out.mkdir(parents=True,exist_ok=False)
+        try:
+            initial=host()
+            guard(initial)
+        except Exception as exc:
+            write_json(out/"summary.json", {"status":"stopped_preflight","error":str(exc),"runs":[]})
+            print("KN_BASELINE_SUMMARY="+str(out/"summary.json"),flush=True)
+            raise
+        print("KN_HOST_PREFLIGHT="+json.dumps(initial),flush=True)
         report={"schema_version":1,"kind":"preliminary_native_baseline","source_sha":{"reference":PIN,"candidate":CANDIDATE},
                 "model_sha256_prior_inventory":e["model_sha256_prior_inventory"],
                 "model_hash_reverified":False,"fixture_sha256":digest(fixture),"initial_host":initial,

@@ -59,6 +59,7 @@ jobs:
       - name: Inventory script and protocol sanity
         run: |
           set -euo pipefail
+          python3 scripts/run-local-baseline.py --self-test
           python3 -m py_compile scripts/inventory.py
           python3 scripts/inventory.py --help
           python3 -m json.tool benchmarks/result.schema.json > /dev/null
