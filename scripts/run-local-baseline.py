@@ -143,14 +143,30 @@ def self_test():
             with patch(__name__+".host", return_value=initial):
                 self.assertEqual(guard(initial), initial)
 
+    class CacheTests(unittest.TestCase):
+        def test_plan(self):
+            raw='ds4: Qwen SSD: 5.20 GiB static weights, 1.10 GiB graph reserve, 0.85 GiB staging, 700 cached experts (1.15 GiB)'
+            self.assertEqual(parse_cache_plans(raw), [{"static_gib":5.2,"graph_gib":1.1,"staging_gib":0.85,"cache_experts":700,"cache_gib":1.15}])
+            self.assertEqual(parse_cache_plans('no plan'), [])
+        def test_failure_sample_retained(self):
+            initial={"pressure_level":1,"swap_used_bytes":0}
+            bad={"pressure_level":2,"swap_used_bytes":SWAP_LIMIT+1}
+            samples=[]
+            with patch(__name__+'.host',return_value=bad), self.assertRaises(RuntimeError):
+                guard(initial,samples)
+            self.assertEqual(samples,[bad])
+
     result = unittest.TextTestRunner(verbosity=2).run(
-        unittest.defaultTestLoader.loadTestsFromTestCase(SwapTests))
+        unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(SwapTests),
+                            unittest.defaultTestLoader.loadTestsFromTestCase(CacheTests)]))
     if not result.wasSuccessful():
         raise SystemExit(1)
     print("KN_SWAP_PARSER_SELFTEST=PASS")
 
-def guard(initial):
+def guard(initial, samples=None):
     h = host()
+    if samples is not None:
+        samples.append(h)
     if h["pressure_level"] != 1:
         raise RuntimeError("non-normal memory pressure: "+str(h))
     if h["swap_used_bytes"] - initial["swap_used_bytes"] > SWAP_LIMIT:
@@ -181,7 +197,16 @@ def parse_csv(path, frontier, tokens):
         raise RuntimeError("invalid native metrics")
     return result
 
+def parse_cache_plans(raw):
+    pattern = (r"Qwen SSD:\s*([\d.]+) GiB static weights,\s*([\d.]+) GiB graph reserve,\s*"
+               r"([\d.]+) GiB staging,\s*(\d+) cached experts \(([\d.]+) GiB\)")
+    return [{"static_gib":float(a),"graph_gib":float(b),"staging_gib":float(c),
+             "cache_experts":int(d),"cache_gib":float(e)}
+            for a,b,c,d,e in re.findall(pattern,raw)]
+
 def parity(a,b):
+    if a["cache_plans"][-1] != b["cache_plans"][-1]:
+        raise RuntimeError("effective cache plans differ")
     if len(a["decode_hashes"])!=16 or len(b["decode_hashes"])!=16:
         raise RuntimeError("missing decode hashes")
     if a["decode_hashes"]!=b["decode_hashes"]:
@@ -189,7 +214,7 @@ def parity(a,b):
     if a["frontier_logits_sha256"]!=b["frontier_logits_sha256"]:
         raise RuntimeError("frontier logits mismatch")
 
-def run_case(arm, build, model, fixture, out, frontier, tokens, diagnostic, initial):
+def run_case(arm, build, model, fixture, out, frontier, tokens, diagnostic, initial, cache_gib, prefill_chunk):
     out.mkdir()
     logs=out/"logits"
     logs.mkdir()
@@ -198,6 +223,14 @@ def run_case(arm, build, model, fixture, out, frontier, tokens, diagnostic, init
          "--prompt-file",str(fixture),"--ctx-start",str(frontier),"--ctx-max",str(frontier),
          "--ctx-alloc","2048","--gen-tokens",str(tokens),"--teacher-forced-decode",
          "--csv",str(out/"native.csv")]
+    if cache_gib is not None:
+        cmd += ["--ssd-streaming-cache-experts", f"{cache_gib}GB"]
+    if prefill_chunk is not None:
+        cmd += ["--prefill-chunk", str(prefill_chunk)]
+    write_json(out/"config.json", {"arm":arm,"frontier":frontier,"generation":tokens,
+                                   "diagnostic":diagnostic,"cache_target_gib":cache_gib,
+                                   "prefill_chunk":prefill_chunk})
+    print(f"START {arm} ctx={frontier} diagnostic={diagnostic} cache={cache_gib} chunk={prefill_chunk}",flush=True)
     if diagnostic:
         env["DS4_BENCH_DECODE_LOGITS_HASH"]="1"
         cmd += ["--dump-frontier-logits-dir",str(logs)]
@@ -206,19 +239,22 @@ def run_case(arm, build, model, fixture, out, frontier, tokens, diagnostic, init
     proc=None
     with (out/"native.log").open("w") as log:
         try:
-            samples.append(guard(initial))
+            guard(initial, samples)
             proc=subprocess.Popen(cmd,cwd=build,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
             while proc.poll() is None:
                 time.sleep(1)
-                samples.append(guard(initial))
+                guard(initial, samples)
                 if time.monotonic()-started>600:
                     raise RuntimeError("case timeout")
             if proc.returncode: raise RuntimeError("native exit "+str(proc.returncode))
-            samples.append(guard(initial))
+            guard(initial, samples)
         finally:
             if proc is not None: stop(proc)
             write_json(out/"host-samples.json",samples)
     raw=(out/"native.log").read_text(errors="replace")
+    plans = parse_cache_plans(raw)
+    if not plans:
+        raise RuntimeError("Qwen SSD effective cache plan missing; inspect native.log")
     rss=re.findall(r"^\s*(\d+)\s+maximum resident set size",raw,re.M)
     footprint=re.findall(r"^\s*(\d+)\s+peak memory footprint",raw,re.M)
     result={"arm":arm,"frontier":frontier,"generation":tokens,"diagnostic":diagnostic,
@@ -227,7 +263,9 @@ def run_case(arm, build, model, fixture, out, frontier, tokens, diagnostic, init
             "peak_footprint_bytes":int(footprint[-1]) if footprint else None,
             "swap_growth_bytes":max(x["swap_used_bytes"] for x in samples)-initial["swap_used_bytes"],
             "pressure_levels":sorted(set(x["pressure_level"] for x in samples)),
-            "cache_requested":"auto","cache_effective_bytes":None,"os_cache_state":"unknown",
+            "cache_requested":"auto" if cache_gib is None else f"{cache_gib}GB",
+            "prefill_chunk_requested":prefill_chunk,"cache_plans":plans,
+            "cache_effective_gib_reported":plans[-1]["cache_gib"],"os_cache_state":"unknown",
             "logical_read_bytes":None,"physical_read_bytes":None,"http_ttft_ms":None}
     if diagnostic:
         hashes=re.findall(r"decode-hash frontier=(\d+) step=(\d+) ([0-9a-f]{16})",raw)
@@ -259,6 +297,9 @@ def main():
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--quiet-host",action="store_true",required=True,help="operator confirms no other inference/build/hash/SSD-heavy job")
     p.add_argument("--repeats",type=int,choices=(1,3,5),default=3)
+    p.add_argument("--cache-gib",type=int,choices=(1,2,3,4,6,8,12),help="Qwen SSD total cache target includes prefill staging; omitted=auto")
+    p.add_argument("--prefill-chunk",type=int,choices=(64,128,256,512,1024,2048))
+    p.add_argument("--canary-only",action="store_true",help="run two numeric canaries; no throughput campaign")
     a=p.parse_args()
     if platform.system()!="Darwin" or platform.machine()!="arm64": p.error("Apple Silicon required")
     build=a.build_dir.resolve()
@@ -280,7 +321,10 @@ def main():
         out.mkdir(parents=True,exist_ok=False)
         try:
             initial=host()
-            guard(initial)
+            # Refuse a host already actively swapping before model launch.
+            for _ in range(5):
+                time.sleep(2)
+                guard(initial)
         except Exception as exc:
             write_json(out/"summary.json", {"status":"stopped_preflight","error":str(exc),"runs":[]})
             print("KN_BASELINE_SUMMARY="+str(out/"summary.json"),flush=True)
@@ -290,15 +334,32 @@ def main():
                 "model_sha256_prior_inventory":e["model_sha256_prior_inventory"],
                 "model_hash_reverified":False,"fixture_sha256":digest(fixture),"initial_host":initial,
                 "repeats":a.repeats,"runs":[],"status":"incomplete",
-                "limitations":["manual host exclusivity; lock is repository-local cooperative only","teacher-forced decode; not HTTP or MCB","auto cache effective bytes not parsed; inspect logs","no independent physical SSD/GPU counters","diagnostic runs excluded from performance"]}
+                "cache_target_gib":a.cache_gib,"prefill_chunk_requested":a.prefill_chunk,
+                "limitations":["manual host exclusivity; lock is repository-local cooperative only","teacher-forced decode; not HTTP or MCB","effective cache GiB rounded by DS4; exact expert count captured","no independent physical SSD/GPU counters","diagnostic runs excluded from performance"]}
         def case(arm,frontier,tokens,diagnostic,index):
-            r=run_case(arm,build/arm,model,fixture,out/f"{index:02d}-{arm}-{frontier}",frontier,tokens,diagnostic,initial)
+            case_dir=out/f"{index:02d}-{arm}-{frontier}"
+            try:
+                r=run_case(arm,build/arm,model,fixture,case_dir,frontier,tokens,diagnostic,initial,a.cache_gib,a.prefill_chunk)
+            except Exception as exc:
+                report["failed_case"]={"arm":arm,"frontier":frontier,"diagnostic":diagnostic,"error":str(exc)}
+                log=case_dir/"native.log"
+                if log.exists():
+                    raw=log.read_text(errors="replace")
+                    report["failed_case"]["cache_plans"]=parse_cache_plans(raw)
+                    report["failed_case"]["native_log_tail"]=raw[-6000:].replace(str(Path.home()), "~")
+                samples=case_dir/"host-samples.json"
+                if samples.exists():
+                    report["failed_case"]["host_samples"]=json.loads(samples.read_text())
+                raise
             report["runs"].append(r)
             write_json(out/"summary.json",report)
             return r
         try:
             parity(case("reference",512,16,True,0),case("candidate",512,16,True,1))
             report["numeric_canary"]="exact"
+            if a.canary_only:
+                report["status"]="numeric_canary_complete"
+                return
             i=2
             for frontier in (128,512,1024):
                 for rep in range(a.repeats):
@@ -312,6 +373,9 @@ def main():
                 for arm in ("reference","candidate"):
                     rows=[r["metrics"] for r in report["runs"] if not r["diagnostic"] and r["frontier"]==frontier and r["arm"]==arm]
                     arms[arm]={k:{"median":statistics.median(r[k] for r in rows),"min":min(r[k] for r in rows),"max":max(r[k] for r in rows)} for k in rows[0]}
+                plans=[r["cache_plans"][-1] for r in report["runs"] if not r["diagnostic"] and r["frontier"]==frontier]
+                if any(plan != plans[0] for plan in plans):
+                    raise RuntimeError(f"unmatched effective cache plans at frontier {frontier}")
                 report["aggregate"][str(frontier)]=arms
             report["status"]="measurements_complete_review_required"
         except (Exception,KeyboardInterrupt) as exc:
