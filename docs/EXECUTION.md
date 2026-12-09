@@ -117,9 +117,9 @@ At every PR or campaign record: task ID, hypothesis/scope, dependencies, exact b
 First coordination checkpoint: KN-00 through KN-04, then dispatch KN-05/06/07 as dependencies become ready. No need to wait for unrelated work. No implementation, benchmark or runner workflow has been executed by this planning commit.
 
 ## Wave 0 checkpoint — 2026-12-09
-- KN-00: hosted import [run 48322189382](https://github.com/daniele21/korgis-native/actions/runs/48322189382) SUCCESS; exact upstream ref verified. Candidate merges planning parent fac51b08c112761c679056752ddeb3e971c8e931 with upstream 807d81acad0eef16bf07fd2b15bc2c502b68e5e3; byte-preserving overlay, original README archived. REVIEW until local checkout/binary/artifact lineage reconciled.
+- KN-00: hosted import [run 48322189382](https://github.com/daniele21/korgis-native/actions/runs/48322189382) SUCCESS; exact upstream ref verified. Candidate merges planning parent fac51b08c112761c679056752ddeb3e971c8e931 with upstream 807d81acad0eef16bf07fd2b15bc2c502b68e5e3; byte-preserving overlay, original README archived. Independent recursive Git tree comparison: 3,528 upstream entries checked, zero SHA/mode mismatches; both trees untruncated. REVIEW until local checkout/binary/artifact lineage reconciled.
 - KN-01: [initial audit](audit/DS4-DEPENDENCIES.md) REVIEW; expanded native symbol/call map pending.
 - KN-02: [protocol](BENCHMARK-PROTOCOL.md) and [schema](../benchmarks/result.schema.json) REVIEW; correctness and harness implementation/validation still pending.
 - KN-03: [runner design](RUNNER-DESIGN.md) REVIEW; korgis-native absent from central allowlist; no permission mutation, physical dispatch blocked. Hosted candidate build is preliminary only, independent of physical G0/G1.
 - KN-04: [inventory](LOCAL-INVENTORY.md) script prepared; BLOCKED pending physical read-only evidence. No model downloaded.
-- KN-05: preliminary hosted build requested on integration branch; physical provenance/build qualification remains BLOCKED until dependencies clear. No code has been refactored.
+- KN-05: preliminary hosted build workflow committed on integration branch (push event required; status must be verified); physical provenance/build qualification remains BLOCKED until dependencies clear. No code has been refactored.
