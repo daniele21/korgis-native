@@ -1,0 +1,117 @@
+# Execution board
+
+Last updated: 2026-12-09  
+Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. No implementation task is completed yet.
+
+## Working model
+
+State: READY (dependencies met), BLOCKED (dependency or explicit blocker), ACTIVE (owned branch/issue), REVIEW (evidence ready), DONE (acceptance and integration recorded), DEFERRED (not selected). Track one owner/agent per write scope, one branch per task or coherent task bundle; record exact base/head SHA, PR, evidence link and next action here. Role names below are work lanes, not assigned people. Use issues for discussion and reports; this board remains canonical for dependency/status decisions. Coordinator updates the board on integration; parallel workers do not overwrite it. A blocked task never becomes DONE because a diagnostic passed.
+
+## Dependency and parallelization matrix
+
+| ID | Task | Dependencies | Lane / write scope | Initial state | Exit evidence |
+|---|---|---|---|---|---|
+| KN-00 | Source import and provenance | — | source owner; Git history, upstream ref, licenses | READY | Original upstream commit reachable; history/notices preserved; local revision confirmed; no model blobs; reproducible source tree |
+| KN-01 | Audit DS4 dependency graph | — | architecture; read-only audit + docs/audit | READY | Map Qwen graph, Metal, storage, server, transitive model/platform links and safe extraction boundaries |
+| KN-02 | Define benchmark protocol & result schema | — | evidence; benchmarks tooling/design | READY | Fixed manifest, A/B protocol, host guard criteria, raw metrics schema, aggregation, acceptance |
+| KN-03 | Runner and build/test automation design | — | infra; scripts/CI design, no physical run | READY | Trusted owner dispatch, isolated build dirs, run-owned lifecycle, resource lock, hosted vs physical lanes |
+| KN-04 | Reference artifact and local environment inventory | — | artifact/host; read-only local manifest | READY | Verified path supplied privately, GGUF hash/size/layout, current ds4 revision/hash, chip/OS/SSD, no download |
+| KN-05 | Build unmodified imported DS4 | KN-00, KN-03 | build; upstream Makefile/CI adapter | BLOCKED | Apple arm64 build, exact identities, CLI/server/bench/eval, available synthetic checks |
+| KN-06 | Numerical and API parity harness | KN-00, KN-02 | correctness; tests/fixtures | BLOCKED | Reference logits/tokenizer/templates, deterministic sampling, session reuse, SSE and MTP off/on cases |
+| KN-07 | Host telemetry and benchmark harness | KN-02, KN-03 | telemetry; bench tooling | BLOCKED | Peak footprint, pressure/swap, TTFT/prefill/decode, available SSD/GPU counters, cleanup; tested with fixtures |
+| KN-08 | Physical reference and imported baseline campaign | KN-04, KN-05, KN-06, KN-07 | exclusive physical Mac | BLOCKED | Matched A/B runs, baseline parity report, raw artifacts, safe stop/release |
+| KN-09 | Restrict Metal-only build/support surface | KN-01, KN-08 | build/entrypoints | BLOCKED | Non-Metal routes explicitly unsupported; native CPU reference retained; parity |
+| KN-10 | Isolate unneeded distributed/agent/vision/platform paths | KN-09 | source owner; incremental shared core edits | BLOCKED | Dependency-safe removals/isolations, each build and parity pass |
+| KN-11 | Extract storage and tensor access | KN-10 | storage; shared loader boundary | BLOCKED | File ranges, GGUF validation, mmap, selected I/O, byte parity |
+| KN-12 | Extract Metal device/buffer/dispatch boundaries | KN-10 | Metal; device/kernel boundary | BLOCKED | Allocation ownership and kernel parity; no dispatch regression |
+| KN-13 | Extract Qwen graph and engine/session boundary | KN-11, KN-12 | model/core; coordinated merge | BLOCKED | Qwen logits, sampling, state reuse; no algorithm changes |
+| KN-14 | Extract memory/cache and execution scheduling | KN-13 | memory/scheduler | BLOCKED | Explicit tensor ownership, bounded cache/staging, fences and parity |
+| KN-15 | Integrated refactor qualification | KN-14 | exclusive physical Mac | BLOCKED | Full M1 equivalence suite against immutable upstream; supported surface documented |
+| KN-16 | Collect routing traces / cache simulator | KN-02, KN-08 | research; offline tooling | BLOCKED | Reproducible anonymized trace, baseline LRU and held-out comparisons |
+| KN-17 | Adaptive cache and memory budget experiment | KN-15, KN-16 | memory | BLOCKED | Isolated candidate, safe budget, cache/SSD gain vs baseline, quality and pressure gates |
+| KN-18 | Async I/O / prefetch experiment | KN-15, KN-16 | storage/scheduler | BLOCKED | Measured overlap vs waits, unused reads, no stale slots/logit changes |
+| KN-19 | Metal hotspot profiling and optimization | KN-15 | Metal | BLOCKED | Measured hotspot, microbench and model-level A/B; preserve reference |
+| KN-20 | Dense/output quantization feasibility | KN-08 | research/tools; no serving changes | BLOCKED | Separate format/calibration, matched quality comparison plan; candidate integration requires KN-15 |
+| KN-21 | MTP efficiency experiment | KN-15 | model/sampling | BLOCKED | Acceptance, draft/verify cost, t/s and quality across workloads |
+| KN-22 | Research integration and Pareto selection | KN-17, KN-18, KN-19, KN-20, KN-21 (each decision recorded, including reject/defer) | coordinator + exclusive physical Mac | BLOCKED | Isolated and combined ablation evidence; approved gains, no hidden regressions |
+| KN-23 | Select second model & feasibility study | KN-08 | architecture; read-only study | BLOCKED | Explicit selection based on architecture, hardware, quality, license and reference |
+| KN-24 | Implement/qualify second model | KN-15, KN-23 | model + shared infrastructure, exclusive benchmark | BLOCKED | Independent reference correctness; proven shared components; no universal claims |
+| KN-25 | Korgis adapter contract design | KN-02 | integration; docs only | BLOCKED | API, identity, metrics, budget interface, explicit capability negotiation |
+| KN-26 | Korgis integration and qualification | KN-15, KN-25 | integration; Korgis separate repo | BLOCKED | Matched direct/managed benchmark, tier-aware resource admission, lifecycle and SSE |
+| KN-27 | Initial release decision | KN-15, KN-26 | release | BLOCKED | Explicit supported configurations, license/notices, evidence, immutable artifacts; KN-22/24 optional unless claimed |
+
+## Execution DAG
+
+```mermaid
+flowchart TD
+  A[KN-00 Import] --> F[KN-05 Build]
+  B[KN-01 Audit] --> I[KN-09 Metal-only]
+  C[KN-02 Protocol] --> G[KN-06 Correctness harness]
+  C --> H[KN-07 Telemetry harness]
+  D[KN-03 Infra] --> F
+  D --> H
+  E[KN-04 Inventory] --> P[KN-08 Physical baseline]
+  A --> G
+  F --> P
+  G --> P
+  H --> P
+  P --> I
+  I --> J[KN-10 Isolate]
+  J --> K[KN-11 Storage]
+  J --> L[KN-12 Metal]
+  K --> M[KN-13 Qwen core]
+  L --> M
+  M --> N[KN-14 Memory scheduler]
+  N --> O[KN-15 Refactor qualification]
+  P --> Q[KN-16 Trace simulator]
+  Q --> R[KN-17/18 Cache and IO]
+  O --> R
+  O --> S[KN-19/21 Metal and MTP]
+  P --> T[KN-20 Quant feasibility]
+  R --> U[KN-22 Research integration]
+  S --> U
+  T --> U
+  P --> V[KN-23 Second model study]
+  O --> W[KN-24 Second model]
+  V --> W
+  C --> X[KN-25 Adapter design]
+  O --> Y[KN-26 Korgis integration]
+  X --> Y
+  Y --> Z[KN-27 Release]
+  O --> Z
+```
+
+## Parallel execution waves
+
+Wave 0 — start all five READY tasks independently. Source import is the only Git-history writer; audit and benchmark/infra design can read pinned upstream immediately; inventory is a read-only local action. Do not write to the same branch in parallel.
+
+Wave 1 — after dependencies clear, build, correctness fixtures and telemetry tooling can run concurrently in isolated hosted jobs/worktrees; adapter design can begin after protocol. Merge in dependency order, then run one physical baseline campaign. Hosted macOS builds are not representative device evidence.
+
+Wave 2 — use serial small cuts for shared DS4 core (Metal-only support, isolation). Once boundaries are mapped and agreed, storage and Metal extractions can develop in parallel on distinct files; if both touch ds4.c or ds4_metal.m, coordinate interface extraction first or serialize those edits. Merge and rerun full checks before graph extraction; memory/scheduler follows; physical parity is exclusive.
+
+Wave 3 — trace simulation, quantization feasibility and model scouting can begin after baseline while refactoring proceeds. After refactor qualification, cache, I/O, Metal and MTP research may develop on independent branches. Cache and I/O scheduling share invariants: freeze interfaces, avoid concurrent edits to common cache/allocator files; if overlapping, sequence integration. Quantized candidate integration waits for stable reference. Candidate correctness/synthetic jobs parallel; physical A/B campaigns serial. Do not combine experiments until individual deltas are known.
+
+Wave 4 — second model and Korgis integration may develop independently once their dependencies clear. Do not share production graph changes or mutate baseline. Integrate and qualify combined state sequentially on physical Mac. Release only explicitly claimed scope.
+
+## Resource-aware scheduling rules
+
+- Parallelize source audits, docs, isolated builds, CPU-only fixture tests, offline trace simulation and independent code work. Use isolated worktrees, unique build directories, separate ports and run IDs. Local CPU concurrency budget = max(1, available logical cores - 1), across jobs on the machine, not per job; reduce further for RAM/thermal pressure. Hosted independent jobs may parallelize; avoid unbounded matrix fan-out. Heavy quantization is not a lightweight CPU lane.
+- One physical GPU/SSD/memory-intensive qualification job at a time across **all** repositories on the Mac. Multiple self-hosted runner instances are not independent hardware. Use the existing trusted local-runner-infra mechanism, with a host-wide exclusive resource lock and owner/repo/ref allowlist; verify these controls before dispatch. GitHub repository concurrency alone is not cross-repo locking. Do not run untrusted PR code on the local runner. No new runner access or remote command authority is granted by this plan.
+- Reserve a quiet physical window; no concurrent builds, large hashing/weight conversion, other models or SSD-intensive work during a benchmark. A/B tests within one run should be sequential, keep same host and parameters, bounded timeouts, stop criteria, process cleanup. Avoid globally killing processes or purging user caches.
+- Batch multiple discriminating test cases in one campaign rather than many tiny runs. Record refusals and move on; do not retry an identical failed setup without a hypothesis or corrected blocker. Optimize for fast learning, not maximum job count.
+- Agent may autonomously advance READY work within the approved scope, but no bypass of hardware guard, credentials, destructive operations, unapproved model downloads, changed public release/default activation or claims without evidence. If physical access unavailable, continue ready offline tasks and record blocker.
+
+## Gate status and handoff
+
+| Gate | State | Required |
+|---|---|---|
+| G0 provenance | OPEN | KN-00, KN-04 |
+| G1 baseline | OPEN | KN-05–08 |
+| G2 Metal/refactor parity | OPEN | KN-09–15 |
+| G3 original research | OPEN | KN-16–22 decisions |
+| G4 second model | OPEN | KN-23–24 |
+| G5 integration/release | OPEN | KN-25–27 |
+
+At every PR or campaign record: task ID, hypothesis/scope, dependencies, exact base/head, artifacts/results, PASS/FAIL/BLOCKED, regressions, next ready work, and any changed gate. Attach evidence links; keep large raw artifacts outside Git. Only update DONE when checks actually ran at the exact candidate and review/integration requirements are met.
+
+First coordination checkpoint: KN-00 through KN-04, then dispatch KN-05/06/07 as dependencies become ready. No need to wait for unrelated work. No implementation, benchmark or runner workflow has been executed by this planning commit.
