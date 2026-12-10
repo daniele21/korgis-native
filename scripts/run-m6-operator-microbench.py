@@ -71,6 +71,7 @@ HOST=r'''
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -146,8 +147,8 @@ static void run(id<MTLDevice>d,id<MTLLibrary>lib,id<MTLCommandQueue>q,unsigned o
     }
     if(!valid[0])die("baseline unavailable");
     // Active slots explicitly distinguish shared-only from routed-only and mixed.
-    const unsigned masks[]={1,256,3,259,15,271,255,511};
-    for(unsigned mi=0;mi<(op==0?1:8);mi++){@autoreleasepool{
+    const unsigned masks[]={1,3,7,15,31,63,127,255,256,257,259,263,271,287,319,383,511};
+    for(unsigned mi=0;mi<(op==0?1:17);mi++){@autoreleasepool{
         unsigned mask=op==0?1:masks[mi],slots=__builtin_popcount(mask),N=op==1?512:2048,K=op==1?2048:512;
         hc_args h={1,2048,4,256};moe_args a={.T=1,.slots=8,.K=K,.N=N,.type=12,.rb=K/256*144,.expert_bytes=(uint64_t)N*(K/256*144),
             .shared=1,.shared_type=30,.shared_rb=K*2,.experts=8,.mask={mask},.masked=1,.hc=4};
@@ -227,9 +228,15 @@ def parse(raw,mode):
             op,mask,rnd,v,arm,order=map(int,p[1:7]);gpu,host=map(float,p[7:])
             if not (0<gpu<1e8 and 0<host<1e8):raise RuntimeError("invalid timing")
             runs.append(dict(op=op,mask=mask,round=rnd,variant=v,arm=arm,order=order,gpu_us=gpu,host_us=host))
-    if raw.splitlines()[-1:]!=["PASS"] or len(pipes)!=(4 if mode=="hc" else 10) or len(checks)!=(4 if mode=="hc" else 80):
+    if raw.splitlines()[-1:]!=["PASS"] or len(pipes)!=(4 if mode=="hc" else 10) or len(checks)!=(4 if mode=="hc" else 170):
         raise RuntimeError("incomplete operator benchmark")
     if len({(x["op"],x["mask"],x["variant"]) for x in checks})!=len(checks):raise RuntimeError("duplicate checks")
+    expected={(0,1,v) for v in range(4)} if mode=="hc" else {
+        (op,mask,v) for op in (1,2)
+        for mask in (1,3,7,15,31,63,127,255,256,257,259,263,271,287,319,383,511)
+        for v in range(5)}
+    if {(x["op"],x["mask"],x["variant"]) for x in checks}!=expected or any(not x["bitwise"] for x in checks if x["variant"]==0):
+        raise RuntimeError("baseline or mask coverage invalid")
     summaries=[]
     for c in checks:
         op,mask,v=c["op"],c["mask"],c["variant"]
@@ -254,7 +261,13 @@ def self_test():
         s=metal_source(mode)
         assert s.count("kernel void kernel_kn_hc_bf16_reuse(")==(1 if mode=="hc" else 0)
         if mode=="moe":assert s.count("kernel void kernel_qwen4_moe_down(")==1
-    print("KN_M6_OPERATOR_SELFTEST=PASS (source extraction, not Metal compilation)")
+    fixture="\n".join([f"PIPE 0 {i} 1 4 0 0 1" for i in range(4)]
+        +[f"CHECK 0 1 {i} {int(i==0)}" for i in range(4)]+["PASS"])
+    assert parse(fixture,"hc")["summaries"]==[]
+    try:parse(fixture.replace("CHECK 0 1 0 1","CHECK 0 1 0 0"),"hc")
+    except RuntimeError:pass
+    else:raise AssertionError("failed reference accepted")
+    print("KN_M6_OPERATOR_SELFTEST=PASS (source extraction and parser, not Metal compilation)")
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--self-test",action="store_true")
