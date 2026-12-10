@@ -89,6 +89,8 @@ def main():
     prev=a.previous.resolve()
     prior=json.loads((prev/"summary.json").read_text())
     source=prev/"source"
+    if "model_path" not in prior or "effective_experts" not in prior:
+        p.error("--previous must point to the completed phase-aware expert cache experiment (not the original baseline or Wave 1 report)")
     model=Path(prior["model_path"]).resolve()
     if (prior["status"]!="measurements_complete_review_required" or prior["parity"]!="bitwise_pass"
         or prior["base_sha"]!=phase.BASE or prior["patch_sha256"]!=w.EXPECTED_PATCH
