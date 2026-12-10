@@ -147,3 +147,6 @@ First coordination checkpoint: KN-00 through KN-04, then dispatch KN-05/06/07 as
 
 ## Exploratory M6 kernel research checkpoint — 2026-12-10
 - KN-19 exploratory lane (formal dependency gate remains BLOCKED): owner Metal research lane, branch `experiment/phase-aware-expert-cache`, source pin `bcead18b6733f7a18f88660a659490a7e6e1738c`, Wave 3B bitmap reference. [Regime/HC/MoE protocol](research/2026-12-10-wave5d-regime-hc-moe.md) records independent experiments, identity, bitwise gates and next physical commands. Implementation commits `7ffe362`, `d3993f8`, `65117a5`, `4cd6255`, `f66c6f3`. Physical compile/self-tests and paired measurements pending; no performance promotion, production change or gate closure.
+
+## Wave 6 M6 policy checkpoint — 2026-12-10
+- KN-19 exploratory lane, same owner/branch and frozen base. [Wave 6 protocol](research/2026-12-10-wave6-m6-policy-qualification.md): Wave 5 isolated Down speedup, HC parity refusal, regime correlation and sampler limitations reviewed. Worker/QoS, static/adaptive Down, lighter telemetry with corrected alignment, and HC numerical diagnostics published (`cf8d785`, `41abdcbe`, `1a4066b`). Native self-tests/builds and physical paired results pending. Formal gates unchanged; no production promotion.
