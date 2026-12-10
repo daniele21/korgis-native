@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "operator_reported_inventory",
+  "source_sha": "807d81acad0eef16bf07fd2b15bc2c502b68e5e3",
+  "matches_pin": true,
+  "tracked_changes": false,
+  "host": {
+    "chip": "Apple M6",
+    "memory_bytes": 34359738368,
+    "logical_cores": 12,
+    "os": "27.0.1"
+  },
+  "model": {
+    "bytes": 66253568128,
+    "sha256": "9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956"
+  },
+  "binaries": {
+    "ds4": null,
+    "ds4-server": {
+      "bytes": 3321880,
+      "sha256": "393fc72f67709cf7c79068ad2584d6243d17631a8144ca10848c539a28c95029"
+    },
+    "ds4-bench": {
+      "bytes": 2882392,
+      "sha256": "dedae7fd34ad28ccf8e03f86d7287879275cc41769640b5a1a7972e7ed94030b"
+    },
+    "ds4-eval": null
+  },
+  "limitations": [
+    "GPU/SSD characterization pending",
+    "binary/source linkage not proven",
+    "GGUF layout and publisher checksum pending",
+    "no inference or pressure qualification"
+  ]
+}
