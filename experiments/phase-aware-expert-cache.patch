@@ -1,0 +1,217 @@
+diff --git a/ds4.c b/ds4.c
+--- a/ds4.c
++++ b/ds4.c
+@@ -75642,5 +75642,33 @@
+ }
+ 
+-int ds4_engine_power(ds4_engine *e) {
++/* Single-session benchmark only: admission remains at the decode ceiling.
++ * Prefill target includes the same staging reservation as a static run. */
++int ds4_engine_bench_cache_phase(ds4_engine *e, uint64_t prefill_target, bool initial) {
++#ifdef DS4_HAS_QWEN4_METAL
++    uint64_t expert = 0;
++    if (!e || !ds4_model_is_qwen4() || e->backend != DS4_BACKEND_METAL ||
++        !e->ssd_streaming || e->ssd_streaming_preload_experts ||
++        !ds4_streaming_routed_expert_bytes(&e->weights, &expert) || !expert ||
++        prefill_target <= e->ssd_streaming_prefill_headroom_bytes) return 1;
++    const uint64_t low = (prefill_target - e->ssd_streaming_prefill_headroom_bytes) / expert;
++    const uint32_t high = e->ssd_streaming_cache_experts;
++    if (!low || low >= high || low > UINT32_MAX) return 1;
++    return ds4_gpu_bench_cache_phase((uint32_t)low, high, initial) ? 0 : 1;
++#else
++    (void)e; (void)prefill_target; (void)initial;
++    return 1;
++#endif
++}
++
++void ds4_engine_bench_cache_stats(ds4_engine *e, const char *phase) {
++#ifdef DS4_HAS_QWEN4_METAL
++    if (e && ds4_model_is_qwen4() && e->backend == DS4_BACKEND_METAL && e->ssd_streaming)
++        ds4_gpu_bench_cache_stats(phase);
++#else
++    (void)e; (void)phase;
++#endif
++}
++
++int ds4_engine_power(ds4_engine *e) {
+     return e ? e->power_percent : 100;
+ }
+diff --git a/ds4.h b/ds4.h
+--- a/ds4.h
++++ b/ds4.h
+@@ -260,5 +260,8 @@
+ void ds4_engine_summary(ds4_engine *e);
+ int ds4_engine_vocab_size(ds4_engine *e);
+-uint32_t ds4_engine_prefill_chunk(ds4_engine *e);
++uint32_t ds4_engine_prefill_chunk(ds4_engine *e);
++/* Experimental single-frontier Qwen Metal SSD benchmark; not a server API. */
++int ds4_engine_bench_cache_phase(ds4_engine *e, uint64_t prefill_target, bool initial);
++void ds4_engine_bench_cache_stats(ds4_engine *e, const char *phase);
+ int ds4_engine_power(ds4_engine *e);
+ int ds4_engine_set_power(ds4_engine *e, int power_percent);
+diff --git a/ds4_gpu.h b/ds4_gpu.h
+--- a/ds4_gpu.h
++++ b/ds4_gpu.h
+@@ -383,5 +383,9 @@
+ static inline int ds4_gpu_device_is_m5_or_m6_apple_silicon(void) { return 0; }
+ #endif
+-void ds4_gpu_set_streaming_expert_cache_budget(uint32_t experts);
++void ds4_gpu_set_streaming_expert_cache_budget(uint32_t experts);
++#ifdef __APPLE__
++int ds4_gpu_bench_cache_phase(uint32_t low, uint32_t high, bool initial);
++void ds4_gpu_bench_cache_stats(const char *phase);
++#endif
+ void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes);
+ int ds4_gpu_qwen4_conv_stream_rows_tensor(
+diff --git a/ds4_metal.m b/ds4_metal.m
+--- a/ds4_metal.m
++++ b/ds4_metal.m
+@@ -4758,5 +4758,37 @@
+ }
+ 
+-void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes) {
++/* Lower the ceiling only before any resident slots exist; subsequently grow
++ * monotonically. Existing slabs, address tables, hotness and mlock caps survive. */
++int ds4_gpu_bench_cache_phase(uint32_t low, uint32_t high, bool initial) {
++    if (!g_ssd_streaming_mode || !low || low >= high ||
++        high > DS4_METAL_STREAM_EXPERT_CACHE_MAX_ENTRIES ||
++        g_stream_expert_cache_budget_override != (initial ? high : low) ||
++        (initial && (g_stream_expert_cache_entry_count ||
++                     g_stream_expert_cache_slab_total_slots)) ||
++        g_stream_expert_cache_mlock_budget_cap) return 0;
++    const double t0 = ds4_gpu_now_ms();
++    if (!ds4_gpu_synchronize()) return 0;
++    const uint32_t resident = g_stream_expert_cache_entry_count;
++    const uint32_t slots = g_stream_expert_cache_slab_total_slots;
++    g_stream_expert_cache_budget_override = initial ? low : high;
++    fprintf(stderr, "kn-phase-cache phase=%s low=%u high=%u effective=%u resident=%u slots=%u resize_ms=%.6f\n",
++            initial ? "initial" : "grow", low, high,
++            ds4_gpu_stream_expert_cache_configured_budget(), resident, slots,
++            ds4_gpu_now_ms() - t0);
++    return 1;
++}
++
++void ds4_gpu_bench_cache_stats(const char *phase) {
++    fprintf(stderr, "kn-cache-stats phase=%s budget=%u resident=%u slots=%u hits=%llu misses=%llu evictions=%llu pread_bytes=%llu mlock_failures=%llu\n",
++            phase, ds4_gpu_stream_expert_cache_configured_budget(),
++            g_stream_expert_cache_entry_count, g_stream_expert_cache_slab_total_slots,
++            (unsigned long long)g_stream_expert_cache_hits,
++            (unsigned long long)g_stream_expert_cache_misses,
++            (unsigned long long)g_stream_expert_cache_evictions,
++            (unsigned long long)g_stream_expert_cache_pread_bytes,
++            (unsigned long long)g_stream_expert_cache_mlock_failures);
++}
++
++void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes) {
+     /*
+      * Pre-seed the cache's single slab size class with the model's uniform
+diff --git a/ds4_bench.c b/ds4_bench.c
+--- a/ds4_bench.c
++++ b/ds4_bench.c
+@@ -55,5 +55,7 @@
+     uint32_t prefill_chunk;
+     uint32_t ssd_streaming_cache_experts;
+-    uint64_t ssd_streaming_cache_bytes;
++    uint64_t ssd_streaming_cache_bytes;
++    int phase_prefill_gib;
++    int phase_grow_after;
+     uint32_t ssd_streaming_full_layers;
+     uint32_t ssd_streaming_preload_experts;
+@@ -347,5 +349,11 @@
+             c.ssd_streaming_cache_experts = experts;
+             c.ssd_streaming_cache_bytes = bytes;
+-        } else if (!strcmp(arg, "--ssd-streaming-full-layers")) {
++        } else if (!strcmp(arg, "--ssd-prefill-cache-gib")) {
++            c.phase_prefill_gib = parse_int(need_arg(&i, argc, argv, arg), arg);
++            if (c.phase_prefill_gib <= 0) exit(2);
++        } else if (!strcmp(arg, "--ssd-cache-grow-after")) {
++            c.phase_grow_after = parse_nonnegative_int(need_arg(&i, argc, argv, arg), arg);
++            if (c.phase_grow_after > 1) exit(2);
++        } else if (!strcmp(arg, "--ssd-streaming-full-layers")) {
+             int v = parse_nonnegative_int(need_arg(&i, argc, argv, arg), arg);
+             c.ssd_streaming_full_layers = (uint32_t)v;
+@@ -400,5 +408,14 @@
+         exit(2);
+     }
+-    if (c.ctx_start > c.ctx_max) {
++    if ((c.phase_grow_after && !c.phase_prefill_gib) ||
++        (c.phase_prefill_gib && (!c.ssd_streaming || c.backend != DS4_BACKEND_METAL ||
++         !c.teacher_forced_decode || c.ctx_start != c.ctx_max ||
++         c.gen_tokens <= c.phase_grow_after || c.mtp_path ||
++         c.ssd_streaming_preload_experts || !c.ssd_streaming_cache_bytes ||
++         ((uint64_t)c.phase_prefill_gib << 30) >= c.ssd_streaming_cache_bytes))) {
++        fprintf(stderr, "ds4-bench: phase cache requires one Metal SSD teacher-forced frontier, explicit larger byte budget, no MTP/preload\n");
++        exit(2);
++    }
++    if (c.ctx_start > c.ctx_max) {
+         fprintf(stderr, "ds4-bench: --ctx-start must be <= --ctx-max\n");
+         exit(2);
+@@ -771,5 +788,14 @@
+         return 1;
+     }
+-    maybe_warn_distributed_step_shape(&cfg, session);
++    maybe_warn_distributed_step_shape(&cfg, session);
++    const bool phase_metrics = cfg.phase_prefill_gib || getenv("KN_PHASE_CACHE_METRICS") != NULL;
++    const uint64_t phase_target = (uint64_t)cfg.phase_prefill_gib << 30;
++    if (cfg.phase_prefill_gib && ds4_engine_bench_cache_phase(engine, phase_target, true)) {
++        fprintf(stderr, "ds4-bench: phase-cache initial limit rejected\n");
++        ds4_session_free(session);
++        ds4_tokens_free(&prompt);
++        close_engine(engine, tp_leader);
++        return 1;
++    }
+ 
+     FILE *out = stdout;
+@@ -836,5 +862,6 @@
+             break;
+         }
+-        const double prefill_t1 = bench_now_sec();
++        const double prefill_t1 = bench_now_sec();
++        if (phase_metrics) ds4_engine_bench_cache_stats(engine, "prefill");
+         const double prefill_sec = prefill_t1 - prefill_t0;
+         if (getenv("DS4_METAL_CB_TIMES"))
+@@ -876,5 +903,6 @@
+ 
+         const double gen_t0 = bench_now_sec();
+-        double gen_first_sec = 0.0;
++        double phase_first_wall = 0.0, phase_first16_wall = 0.0;
++        double gen_first_sec = 0.0;
+         double gen_steady_sec = 0.0;
+         int gen_first_tokens = 0;
+@@ -900,5 +928,11 @@
+         }
+         bool generation_stop = false;
+-        while (gen_done < cfg.gen_tokens && !generation_stop) {
++        while (gen_done < cfg.gen_tokens && !generation_stop) {
++            if (cfg.phase_prefill_gib && gen_done == cfg.phase_grow_after &&
++                ds4_engine_bench_cache_phase(engine, phase_target, false)) {
++                fprintf(stderr, "ds4-bench: phase-cache growth rejected\n");
++                rc = 1;
++                break;
++            }
+             if (ds4_session_pos(session) + 1 >= ds4_session_ctx(session)) {
+                 fprintf(stderr, "ds4-bench: generation would exceed allocated context at frontier %d\n", frontier);
+@@ -998,5 +1032,8 @@
+                 cycle_tokens++;
+             }
+-            if (gen_first_tokens == 0) {
++            if (phase_metrics && gen_done >= 16 && phase_first16_wall == 0.0)
++                phase_first16_wall = token_t1 - gen_t0;
++            if (gen_first_tokens == 0) {
++                phase_first_wall = token_t1 - prefill_t0;
+                 gen_first_sec = token_t1 - token_t0;
+                 gen_first_tokens = cycle_tokens;
+@@ -1005,5 +1042,12 @@
+             }
+         }
+-        const double gen_t1 = bench_now_sec();
++        const double gen_t1 = bench_now_sec();
++        if (phase_metrics && !rc) {
++            ds4_engine_bench_cache_stats(engine, "decode");
++            fprintf(stderr, "kn-phase-metrics prefill_ms=%.6f first_step_wall_ms=%.6f decode_ms=%.6f first16_ms=%.6f end_to_end_ms=%.6f\n",
++                    prefill_sec * 1000.0, phase_first_wall * 1000.0,
++                    (gen_t1 - gen_t0) * 1000.0, phase_first16_wall * 1000.0,
++                    (gen_t1 - prefill_t0) * 1000.0);
++        }
+         if (cfg.show_output && gen_token_buf && gen_token_count > 0) {
+             fprintf(stderr, "ds4-bench: gen[ctx=%d] decoded text: \"", frontier);
