@@ -57,6 +57,38 @@ def plain(x):
     if isinstance(x,float) and not math.isfinite(x):return None
     return x
 
+def shareable_samples(docs):
+    # Raw task/process lists stay local. Keep numeric counters and labels of
+    # hardware sections only, plus the benchmark task's own numeric counters
+    # when the actual plist schema identifies it unambiguously.
+    import re
+    def clean(x):
+        if isinstance(x,dict):
+            return {k:clean(v) for k,v in x.items()
+                    if not re.search(r"task|process|command|path|argv|pid|bundle|user",k,re.I)}
+        if isinstance(x,list):return [clean(v) for v in x]
+        return plain(x)
+    def numeric(x):
+        if isinstance(x,dict):return {k:numeric(v) for k,v in x.items() if not re.search(r"pid|path|command|argv|bundle|user|name",k,re.I) and isinstance(v,(dict,list,int,float,bool))}
+        if isinstance(x,list):return [numeric(v) for v in x if isinstance(v,(dict,list,int,float,bool))]
+        return plain(x)
+    def benchmark_tasks(x):
+        if isinstance(x,dict):
+            if any(isinstance(x.get(k),str) and x[k].rsplit("/",1)[-1]=="ds4-bench" for k in ("name","task_name","process_name","command","comm")):
+                yield numeric(x)
+            else:
+                for v in x.values():yield from benchmark_tasks(v)
+        elif isinstance(x,list):
+            for v in x:yield from benchmark_tasks(v)
+    out=[]
+    for i,d in enumerate(docs):
+        hw={k:clean(v) for k,v in d.items()
+            if re.search(r"cpu|gpu|thermal|disk|sfi|timestamp|elapsed|processor|power|package|cluster",k,re.I)
+            and not re.search(r"task|process|command|path|argv|pid|bundle|user",k,re.I)}
+        out.append({"sample_index":i,"timestamp_epoch":stamp(d),"hardware":hw,
+                    "benchmark_task_numeric":list(benchmark_tasks(d))})
+    return out
+
 def union(intervals):
     total=0.;end=-math.inf
     for a,z in sorted(intervals):
@@ -116,6 +148,9 @@ def self_test():
     d={"timestamp":datetime.datetime(2026,1,1),"gpu":{"active":1}}
     assert len(read_samples(plistlib.dumps(d)+b"\0"+plistlib.dumps(d)+b"\0"))==2
     assert stamp(d)>1e9 and union([(1,3),(2,5),(7,8)])==5
+    private={**d,"tasks":[{"name":"unrelated","pid":77,"cpu":3},{"name":"ds4-bench","pid":99,"cpu":7}]}
+    share=shareable_samples([private])[0]
+    assert share["benchmark_task_numeric"]==[{"cpu":7}] and "tasks" not in share["hardware"]
     assert correlate([{"start_epoch":0,"end_epoch":1}],[{}],0)["status"]=="unavailable"
     print("KN_M6_REGIME_SELFTEST=PASS")
 
@@ -176,7 +211,7 @@ def main():
                             if arm=="B":
                                 # Finite maximum sample count even if supervisor is interrupted.
                                 proc=subprocess.Popen(command(a.interval,math.ceil(620000/a.interval)),
-                                    stdout=stream,stderr=err,start_new_session=True)
+                                    stdout=stream,stderr=err,stdin=subprocess.DEVNULL)
                                 time.sleep(2*a.interval/1000)
                                 if proc.poll() is not None:raise RuntimeError("sampler exited early")
                             r=phase.run_case(dest,source,model,"D",256,False,initial,
@@ -201,6 +236,7 @@ def main():
                     if arm=="B":
                         docs=read_samples(raw.read_bytes(),partial=True)
                         baseline.write_json(dest/"powermetrics.json",plain(docs))
+                        baseline.write_json(dest/"hardware-samples.json",shareable_samples(docs))
                         r["alignment"]=correlate(tokens,docs,drift)
                         baseline.write_json(dest/"alignment.json",r["alignment"])
                     report["runs"].append(r);baseline.write_json(dest/"result.json",r);save()
