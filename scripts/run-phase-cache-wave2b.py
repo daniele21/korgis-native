@@ -108,6 +108,7 @@ def self_test():
         try: block_data(bad,32)
         except RuntimeError: pass
         else: raise AssertionError("invalid snapshots accepted")
+    assert power_command(2)==["sudo","-n","/usr/bin/powermetrics","--samplers","cpu_power,gpu_power","-i","1000","-n","2"]
     print("KN_WAVE2B_SELFTEST=PASS")
 
 def summary(runs):
@@ -130,6 +131,25 @@ def summary(runs):
             result[mode]["block_groups"]=groups
     return result
 
+def power_command(samples):
+    return ["sudo","-n","/usr/bin/powermetrics",
+            "--samplers","cpu_power,gpu_power","-i","1000","-n",str(samples)]
+
+def power_authorize():
+    # Keep sudo validation and execution in the same controlling terminal
+    # and Python parent. Never run the benchmark itself as root.
+    if not os.isatty(0):
+        raise RuntimeError("power mode needs an interactive terminal (SSH with -t if remote)")
+    subprocess.run(["sudo","-v"],check=True)
+
+def power_preflight(out):
+    power_authorize()
+    log=out/"powermetrics-preflight.log"
+    with log.open("w") as f:
+        proc=subprocess.run(power_command(2),stdout=f,stderr=subprocess.STDOUT,timeout=15)
+    if proc.returncode:
+        raise RuntimeError("powermetrics preflight failed: "+str(log)+"\n"+log.read_text(errors="replace")[-2000:])
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--self-test",action="store_true")
@@ -137,7 +157,7 @@ def main():
     p.add_argument("--out",type=Path)
     p.add_argument("--quiet-host",action="store_true")
     p.add_argument("--pairs",type=int,default=8)
-    p.add_argument("--power",action="store_true",help="separate diagnostic runs with powermetrics; requires sudo -v")
+    p.add_argument("--power",action="store_true",help="separate diagnostic runs with powermetrics; interactive sudo required")
     a=p.parse_args()
     if a.self_test: return self_test()
     if not(a.previous and a.out and a.quiet_host) or not 1<=a.pairs<=24: p.error("previous, out, quiet-host and 1-24 pairs required")
@@ -174,6 +194,12 @@ def main():
             baseline.write_json(out/"summary.json",report)
         save()
         try:
+            if a.power:
+                report["status"]="power_preflight"
+                save()
+                power_preflight(out)
+                report["status"]="building"
+                save()
             # Reuse the proven archive/build implementation with an extended instrumenter.
             original_instrument=w.instrument
             # instrument() calls Wave 1 implementation; avoid recursion by passing it explicitly.
@@ -198,11 +224,12 @@ def main():
                 start=time.time()
                 try:
                     if mode=="power":
+                        power_authorize()
                         powerlog=(out/(name+"-powermetrics.log")).open("w")
-                        # Finite duration even if the Python process is interrupted.
-                        powerproc=subprocess.Popen(["sudo","-n","/usr/bin/powermetrics",
-                            "--samplers","cpu_power,gpu_power","-i","1000","-n","45"],
-                            stdout=powerlog,stderr=subprocess.STDOUT,start_new_session=True)
+                        # Preserve controlling TTY; setsid would invalidate tty-scoped sudo tickets.
+                        start=time.time()
+                        powerproc=subprocess.Popen(power_command(45),
+                            stdout=powerlog,stderr=subprocess.STDOUT)
                         time.sleep(2)
                         if powerproc.poll() is not None:
                             raise RuntimeError("powermetrics failed; inspect "+powerlog.name)
@@ -213,8 +240,9 @@ def main():
                         # Keep sampling to its bounded natural exit; do not kill a privileged process group.
                         try: rc=powerproc.wait(timeout=55)
                         finally: powerlog.close()
-                        if rc: raise RuntimeError("powermetrics failed; inspect "+powerlog.name)
                     elif powerlog is not None: powerlog.close()
+                if powerproc is not None and rc:
+                    raise RuntimeError("powermetrics failed; inspect "+powerlog.name)
                 phase.check_budget(r,94,701)
                 r.update(mode=mode,name=name,run_start_epoch=start)
                 if isprofile:
