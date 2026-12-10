@@ -46,6 +46,7 @@ void kn_g_wait(const char *label, uint64_t start, uint64_t end,
 CORE=r'''
 #include "kn_graph_trace.h"
 #include <mach/mach_time.h>
+#include <time.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -63,6 +64,14 @@ static unsigned kn_g_n,kn_g_dropped;
 static int kn_g_init;
 static const char *kn_g_path;
 static os_log_t kn_g_log;
+static uint64_t kn_g_anchor_tick,kn_g_anchor_epoch_ns,kn_g_anchor_error_ticks;
+static void kn_g_anchor(uint64_t *tick,uint64_t *epoch,uint64_t *error){
+    struct timespec t;
+    uint64_t a=mach_absolute_time();
+    if(clock_gettime(CLOCK_REALTIME,&t))abort();
+    uint64_t b=mach_absolute_time();
+    *tick=a+(b-a)/2;*epoch=(uint64_t)t.tv_sec*1000000000ull+t.tv_nsec;*error=b-a;
+}
 static _Thread_local uint32_t kn_g_pos,kn_g_rows,kn_g_layer;
 static _Thread_local const char *kn_g_stage;
 static _Thread_local kn_g_span kn_g_outer;
@@ -71,7 +80,9 @@ static void kn_g_dump(void) {
     if(!f)abort();
     mach_timebase_info_data_t tb;
     if(mach_timebase_info(&tb)!=KERN_SUCCESS)abort();
-    fprintf(f,"#schema=korgis.graph.v1 numer=%u denom=%u dropped=%u events=%u\n",tb.numer,tb.denom,kn_g_dropped,kn_g_n);
+    uint64_t end_tick,end_epoch,end_error;
+    kn_g_anchor(&end_tick,&end_epoch,&end_error);
+    fprintf(f,"#schema=korgis.graph.v1 numer=%u denom=%u dropped=%u events=%u anchor_tick=%llu anchor_epoch_ns=%llu anchor_error_ticks=%llu end_tick=%llu end_epoch_ns=%llu end_error_ticks=%llu\n",tb.numer,tb.denom,kn_g_dropped,kn_g_n,(unsigned long long)kn_g_anchor_tick,(unsigned long long)kn_g_anchor_epoch_ns,(unsigned long long)kn_g_anchor_error_ticks,(unsigned long long)end_tick,(unsigned long long)end_epoch,(unsigned long long)end_error);
     fprintf(f,"kind\tpos\trows\tlayer\tstage\tlabel\tstart_tick\tend_tick\tgpu_start_s\tgpu_end_s\tcompleted\n");
     for(unsigned i=0;i<kn_g_n;i++){
         kn_g_event *e=&kn_g_events[i];
@@ -86,7 +97,7 @@ static int kn_g_enabled(void) {
     if(!kn_g_init){
         kn_g_init=1;
         kn_g_path=getenv("KN_GRAPH_TRACE");
-        if(kn_g_path){kn_g_log=os_log_create("org.korgis.native","graph");if(atexit(kn_g_dump))abort();}
+        if(kn_g_path){kn_g_anchor(&kn_g_anchor_tick,&kn_g_anchor_epoch_ns,&kn_g_anchor_error_ticks);kn_g_log=os_log_create("org.korgis.native","graph");if(atexit(kn_g_dump))abort();}
     }
     return kn_g_path!=NULL;
 }
@@ -303,7 +314,7 @@ def main():
                     "CPU stage wall spans include encoding and blocking; not GPU kernel execution",
                     "Metal wait intervals contain GPUStartTime/GPUEndTime for the waited buffer, not necessarily the current stage",
                     "nested spans overlap; no summation as exclusive critical-path time",
-                    "GPU clock values retained in their documented units; no unverified clock alignment",
+                    "GPU times in host mach seconds; raw timestamps and bracketed epoch anchors retained; no per-kernel attribution",
                     "signposts available for Instruments when collected; per-stage hardware saturation not yet measured",
                     "fixed fixture; teacher-forced; no production qualification"]}
         def save():
