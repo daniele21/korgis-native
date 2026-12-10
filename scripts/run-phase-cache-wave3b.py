@@ -144,6 +144,8 @@ def modify(source,indexed,profile):
                          TRACE+"\nvoid ds4_gpu_bench_cache_stats(const char *phase) {\n    kn_w3b_trace_report(phase);")
         s=w.replace_once(s,"    if (count_eviction) {\n        g_stream_expert_cache_evictions++;",
                          "    if (count_eviction) {\n        kn_w3b_trace(layer,expert);\n        g_stream_expert_cache_evictions++;")
+        s=w.replace_once(s,"    if (reset_stats) {\n        g_stream_expert_cache_hits = 0;",
+                         "    if (reset_stats) {\n        kn_w3b_victim_hash=UINT64_C(14695981039346656037);\n        kn_w3b_victim_count=0;\n        g_stream_expert_cache_hits = 0;")
     metal.write_text(s)
     return {p.name:baseline.digest(p) for p in (metal,source/"ds4_bench.c")}
 
