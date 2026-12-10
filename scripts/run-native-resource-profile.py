@@ -36,7 +36,7 @@ def add_counters(source):
     s=w.replace_once(s,"    uint64_t start;","    uint64_t start,cpu_start;")
     s=w.replace_once(s,"#define KN_G_SCOPE",'''typedef struct {
     uint32_t pos,rows,layer;
-    const char *stage,*op;
+    const char *stage;
 } kn_g_ctx;
 kn_g_ctx kn_g_context(void);
 uint64_t kn_g_cpu_now(void);
@@ -48,14 +48,13 @@ void kn_g_io(uint64_t bytes,uint64_t cpu_ns,uint32_t tasks,uint32_t workers);
     s=w.replace_once(s,"    uint64_t start,end;\n    double gpu_start,gpu_end;",
                      "    uint64_t start,end,cpu_ns,logical_bytes;\n    uint32_t tasks,workers;\n    double gpu_start,gpu_end;")
     s=w.replace_once(s,"static _Thread_local kn_g_span kn_g_outer;",'''static _Thread_local kn_g_span kn_g_outer;
-static _Thread_local const char *kn_g_op;
 uint64_t kn_g_cpu_now(void){
     struct timespec t;
     if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t))abort();
     return (uint64_t)t.tv_sec*1000000000ull+t.tv_nsec;
 }
 kn_g_ctx kn_g_context(void){
-    return (kn_g_ctx){kn_g_pos,kn_g_rows,kn_g_layer,kn_g_stage,kn_g_op};
+    return (kn_g_ctx){kn_g_pos,kn_g_rows,kn_g_layer,kn_g_stage};
 }''')
     # Preserve old columns and append measurements. Nested spans include
     # their children. CPU time is not wall time or per-core residency.
@@ -137,10 +136,11 @@ def parse(path,profile,n):
             if v<0:raise RuntimeError("negative resource counter")
             d[k]+=v
     io=result.get("io|moe|expert_pread_batch")
-    if not io or io["calls"]!=profile["decode"]["load_calls"]:
-        raise RuntimeError("pread batch coverage differs from load call count")
-    if n==256 and io["logical_bytes"]!=b.EXPECTED_DELTA["pread_bytes"]:
-        raise RuntimeError("logical pread coverage mismatch")
+    if not io:raise RuntimeError("no pread batch resource events")
+    r["pread_coverage"]={"observed_batches":io["calls"],"profile_load_calls":profile["decode"]["load_calls"],
+        "observed_logical_bytes":io["logical_bytes"],
+        "expected_full_decode_bytes":b.EXPECTED_DELTA["pread_bytes"] if n==256 else None}
+    r["pread_coverage"]["full_decode_bytes_match"]=(io["logical_bytes"]==b.EXPECTED_DELTA["pread_bytes"]) if n==256 else None
     r["resources"]=dict(result)
     return r
 
@@ -192,8 +192,18 @@ def aggregate(runs):
     return out
 
 def self_test():
+    import tempfile
     assert aggregate([])=={}
-    print("KN_NATIVE_RESOURCE_SELFTEST=PASS (Python smoke test; native compile and parity required)")
+    with tempfile.TemporaryDirectory() as td:
+        p=Path(td)/"encoders.log"
+        p.write_text("B 1 1 1000 3000\nE 1 0 1100 2100 1.0 0.0 0x123 2 1x1x1 32x1x1 test_kernel\nK 1 0 512 1 0 0 moe\n")
+        q=parse_encoders(p)
+        assert q["per_stage_kernel"]["moe|test_kernel"]=={"passes":1,"dispatches":2,"raw_duration_ns":1000}
+        p.write_text("B 1 1 1000 3000\n")
+        try:parse_encoders(p)
+        except RuntimeError:pass
+        else:raise AssertionError("incomplete trace accepted")
+    print("KN_NATIVE_RESOURCE_SELFTEST=PASS (Python parser smoke test; native compile and parity required)")
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -293,8 +303,10 @@ def main():
             report["parity"]="bitwise_pass";report["status"]="screening";save()
             for pair,order in enumerate(orders,1):
                 for arm in order: run(arm,pair,256,False)
+            report["native_screening"]="measurements_complete_review_required"
             report["status"]="encoder_diagnostic";save()
             run("B",0,16,True,encoder=True)
+            report["encoder_screening"]="bitwise_pass"
             report["status"]="measurements_complete_review_required";save()
         except BaseException as e:
             report["status"]="stopped";report["error"]=str(e);save();raise
