@@ -165,7 +165,39 @@ def aggregate(runs):
                 rows.append(row)
     return rows
 
+def self_test():
+    plan = "ds4: Qwen SSD: 5.41 GiB static weights, 1.72 GiB graph reserve, 0.84 GiB staging, 700 cached experts (1.16 GiB)"
+    metrics = "kn-phase-metrics prefill_ms=2000 first_step_wall_ms=2100 decode_ms=6000 first16_ms=1500 end_to_end_ms=8000"
+    p = "kn-cache-stats phase=prefill budget=100 resident=100 slots=100 hits=10 misses=20 evictions=3 pread_bytes=1000 mlock_failures=0"
+    d = "kn-cache-stats phase=decode budget=700 resident=600 slots=700 hits=70 misses=60 evictions=8 pread_bytes=3000 mlock_failures=0"
+    initial = "kn-phase-cache phase=initial low=100 high=700 effective=100 resident=0 slots=0 resize_ms=0.1"
+    grow = "kn-phase-cache phase=grow low=100 high=700 effective=700 resident=100 slots=100 resize_ms=0.2"
+    raw = "\n".join((plan, initial, p, grow, d, metrics))
+    r = analyze(raw,"C",64)
+    r["arm"] = "C"
+    check_budget(r,100,700)
+    assert r["decode_delta"] == {"hits":60,"misses":40,"evictions":5,"pread_bytes":2000}
+    assert r["decode_hit_rate"] == .6 and r["resize_ms"] == .2
+    for bad in (raw.replace("effective=700","effective=699"),
+                raw.replace("hits=70","hits=0"),
+                raw.replace("mlock_failures=0","mlock_failures=1"),
+                raw.replace("end_to_end_ms=8000","end_to_end_ms=1"),
+                raw.replace(grow,"")):
+        try:
+            analyze(bad,"C",64)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("invalid evidence accepted")
+    static = "\n".join((plan,p.replace("budget=100","budget=700"),d,metrics))
+    assert analyze(static,"B",64)["resize_ms"] == 0
+    print("KN_PHASE_CACHE_SELFTEST=PASS")
+
 def main():
+    import sys
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        return
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model",type=Path,required=True)
     p.add_argument("--out",type=Path,required=True)
