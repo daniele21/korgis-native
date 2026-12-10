@@ -49,7 +49,7 @@ CORE=r'''
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#define KN_G_CAP 131072u
+#define KN_G_CAP 262144u
 typedef struct {
     uint64_t start,end;
     double gpu_start,gpu_end;
