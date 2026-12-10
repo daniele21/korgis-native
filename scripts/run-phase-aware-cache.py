@@ -79,7 +79,7 @@ def analyze(raw, arm, n):
             "decode_wall_tps":1000*n/m["decode_ms"],
             "resize_ms":switch[-1]["resize_ms"] if switch else 0.0}
 
-def run_case(out, source, model, arm, n, diagnostic, initial):
+def run_case(out, source, model, arm, n, diagnostic, initial, *, extra_env=None):
     out.mkdir()
     target, grow = ARMS[arm]
     cmd = ["/usr/bin/time","-l",str(source/"ds4-bench"),"--metal","-m",str(model),
@@ -91,11 +91,13 @@ def run_case(out, source, model, arm, n, diagnostic, initial):
         cmd += ["--ssd-prefill-cache-gib","1","--ssd-cache-grow-after",str(grow)]
     env = {k:v for k,v in os.environ.items() if not k.startswith(("DS4_","KN_PHASE_"))}
     env["KN_PHASE_CACHE_METRICS"] = "1"
+    if extra_env:
+        env.update(extra_env)
     if diagnostic:
         env["DS4_BENCH_DECODE_LOGITS_HASH"] = "1"
         (out/"logits").mkdir()
         cmd += ["--dump-frontier-logits-dir",str(out/"logits")]
-    baseline.write_json(out/"config.json", {"command":cmd,"arm":arm,"tokens":n,"diagnostic":diagnostic})
+    baseline.write_json(out/"config.json", {"command":cmd,"arm":arm,"tokens":n,"diagnostic":diagnostic,"extra_env":extra_env or {}})
     print(f"START {out.name} arm={arm} decode={n}", flush=True)
     samples = []
     proc = None
