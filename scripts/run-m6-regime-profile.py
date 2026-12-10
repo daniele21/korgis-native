@@ -18,11 +18,16 @@ spec=importlib.util.spec_from_file_location("screen",ROOT/"scripts/run-m6-pipeli
 screen=importlib.util.module_from_spec(spec);spec.loader.exec_module(screen)
 n,b,w,phase,baseline=screen.n,screen.b,screen.w,screen.phase,screen.baseline
 
-def command(interval,count):
-    return ["sudo","-n","/usr/bin/powermetrics","-i",str(interval),"-n",str(count),
-            "-f","plist","-b","1","-s","tasks,cpu_power,gpu_power,thermal,disk,sfi",
-            "--show-process-amp","--show-process-ipc","--show-process-qos",
-            "--show-process-io","--show-process-gpu","--show-cpu-qos"]
+def command(interval,count,mode="full"):
+    samplers={"gpu":"gpu_power,thermal","cpu":"cpu_power,thermal",
+              "minimal":"cpu_power,gpu_power,thermal",
+              "full":"tasks,cpu_power,gpu_power,thermal,disk,sfi"}
+    cmd=["sudo","-n","/usr/bin/powermetrics","-i",str(interval),"-n",str(count),
+         "-f","plist","-b","1","-s",samplers[mode]]
+    if mode=="full":
+        cmd+=["--show-process-amp","--show-process-ipc","--show-process-qos",
+              "--show-process-io","--show-process-gpu","--show-cpu-qos"]
+    return cmd
 
 def read_samples(raw,partial=False):
     docs=[]
@@ -62,10 +67,12 @@ def shareable_samples(docs):
     # hardware sections only, plus the benchmark task's own numeric counters
     # when the actual plist schema identifies it unambiguously.
     import re
+    def private_key(k):
+        return bool(re.search(r"task|process(?!or)|command|path|argv|pid|bundle|user",k,re.I))
     def clean(x):
         if isinstance(x,dict):
             return {k:clean(v) for k,v in x.items()
-                    if not re.search(r"task|process|command|path|argv|pid|bundle|user",k,re.I)}
+                    if not private_key(k)}
         if isinstance(x,list):return [clean(v) for v in x]
         return plain(x)
     def numeric(x):
@@ -84,8 +91,8 @@ def shareable_samples(docs):
     for i,d in enumerate(docs):
         hw={k:clean(v) for k,v in d.items()
             if re.search(r"cpu|gpu|thermal|disk|sfi|timestamp|elapsed|processor|power|package|cluster",k,re.I)
-            and not re.search(r"task|process|command|path|argv|pid|bundle|user",k,re.I)}
-        out.append({"sample_index":i,"timestamp_epoch":stamp(d),"hardware":hw,
+            and not private_key(k)}
+        out.append({"sample_index":i,"timestamp_epoch":stamp(d),"root_keys":sorted(d),"hardware":hw,
                     "benchmark_task_numeric":list(benchmark_tasks(d))})
     return out
 
@@ -116,10 +123,11 @@ def token_series(path):
             if ga>0 and gz>=ga:d["gpu"].append((ga,gz))
         if r["kind"]=="io":
             d["worker_cpu_ns"]+=int(r["cpu_ns"]);d["logical_bytes"]+=int(r["logical_bytes"])
-        if r["label"]=="expert_pread_batch" and r["kind"]=="cpu":d["pread"].append((a,z))
+        if r["label"]=="ds4_gpu_stream_expert_pread_tasks" and r["kind"]=="cpu":d["pread"].append((a,z))
     result=[]
     for pos,d in sorted(data.items()):
         if not d["outer"]:raise RuntimeError("missing outer spans")
+        if d["logical_bytes"] and not d["pread"]:raise RuntimeError("missing pread wall spans")
         a=min(x[0] for x in d["outer"]);z=max(x[1] for x in d["outer"])
         gpu=union((max(a,x),min(z,y)) for x,y in d["gpu"])
         result.append({"pos":pos,"start_epoch":epoch+a-anchor*scale,"end_epoch":epoch+z-anchor*scale,
@@ -131,18 +139,44 @@ def token_series(path):
 
 def correlate(tokens,docs,drift):
     times=[stamp(d) for d in docs]
-    if abs(drift)>.02 or any(t is None for t in times) or any(b<=a for a,b in zip(times,times[1:])):
-        return {"status":"unavailable","reason":"sample timestamps missing/nonmonotonic or clock drift","samples":len(docs)}
-    windows=[]
-    for i in range(1,len(times)):
-        a,z=times[i-1],times[i]
-        # Consecutive reported sample timestamps define approximate windows.
-        # Do not assume exact hardware counter boundaries.
-        if a<tokens[0]["start_epoch"] or z>tokens[-1]["end_epoch"]:continue
-        r=[t for t in tokens if a<t["end_epoch"]<=z]
-        windows.append({"sample_index":i,"start_epoch":a,"end_epoch":z,"completed_tokens":len(r),
-            "completed_tps":len(r)/(z-a),"positions":[t["pos"] for t in r]})
-    return {"status":"aligned_approximate" if windows else "unavailable","windows":windows,"samples":len(docs)}
+    def unavailable(reason):return {"status":"unavailable","reason":reason,"samples":len(docs)}
+    if abs(drift)>.02 or any(t is None for t in times) or len(times)<2:
+        return unavailable("missing timestamps, samples or excessive clock drift")
+    if any(b<a for a,b in zip(times,times[1:])):return unavailable("nonmonotonic timestamps")
+    durations=[d.get("elapsed_ns") for d in docs]
+    if any(not isinstance(x,(int,float)) or not 0<x<1e10 for x in durations):
+        return unavailable("missing/invalid elapsed_ns")
+    durations=[x/1e9 for x in durations]
+    rel=[0.]
+    for dt in durations[1:]:rel.append(rel[-1]+dt)
+    # Integer wall timestamps are treated as quantized to one second.
+    # Intersection of the constraints from every sample gives a feasible
+    # origin interval under the floor convention. Report sensitivity, not
+    # an artificial nanosecond-accurate timestamp.
+    integer=all(t==int(t) for t in times)
+    if integer:
+        lo=max(t-r for t,r in zip(times,rel))
+        hi=min(t+1-r for t,r in zip(times,rel))
+        if hi<=lo:return unavailable("elapsed intervals inconsistent with integer timestamps")
+        origins=[lo+(hi-lo)*i/20 for i in range(21)]
+    else:
+        if any(b<=a for a,b in zip(times,times[1:])):return unavailable("duplicate fractional timestamps")
+        lo=hi=times[0];origins=[lo]
+    scenarios=[]
+    for oi,origin in enumerate(origins):
+        ends=[origin+r for r in rel] if integer else times
+        windows=[]
+        for i,z in enumerate(ends):
+            a=z-durations[i]
+            if a<tokens[0]["start_epoch"] or z>tokens[-1]["end_epoch"]:continue
+            r=[t for t in tokens if a<t["end_epoch"]<=z]
+            windows.append({"sample_index":i,"start_epoch":a,"end_epoch":z,"completed_tokens":len(r),
+                "completed_tps":len(r)/(z-a),"positions":[t["pos"] for t in r]})
+        scenarios.append({"origin_epoch":origin,"windows":windows})
+    mid=scenarios[len(scenarios)//2]["windows"]
+    return {"status":"aligned_approximate" if mid else "unavailable","samples":len(docs),
+        "method":"integer timestamp floor constraints + elapsed_ns" if integer else "reported fractional timestamps + elapsed_ns",
+        "origin_interval_epoch":[lo,hi],"windows":mid,"sensitivity":scenarios}
 
 def self_test():
     d={"timestamp":datetime.datetime(2026,1,1),"gpu":{"active":1}}
@@ -152,13 +186,19 @@ def self_test():
     share=shareable_samples([private])[0]
     assert share["benchmark_task_numeric"]==[{"cpu":7}] and "tasks" not in share["hardware"]
     assert correlate([{"start_epoch":0,"end_epoch":1}],[{}],0)["status"]=="unavailable"
+    d0=1796933228
+    docs=[{"timestamp":d0+i//2,"elapsed_ns":500000000} for i in range(6)]
+    q=correlate([{"start_epoch":d0-1,"end_epoch":d0+5}],docs,0)
+    assert q["status"]=="aligned_approximate" and len(q["sensitivity"])==21
+    assert "processor" in shareable_samples([{"processor":{"clusters":[{"name":"Super","freq":1}]}}])[0]["hardware"]
     print("KN_M6_REGIME_SELFTEST=PASS")
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--self-test",action="store_true");p.add_argument("--previous",type=Path)
     p.add_argument("--out",type=Path);p.add_argument("--pairs",type=int,choices=(2,4,6),default=4)
-    p.add_argument("--interval",type=int,choices=(250,500),default=500)
+    p.add_argument("--interval",type=int,choices=(250,500,1000,2000),default=1000)
+    p.add_argument("--samplers",choices=("gpu","cpu","minimal","full"),default="minimal")
     p.add_argument("--quiet-host",action="store_true")
     a=p.parse_args()
     if a.self_test:return self_test()
@@ -181,7 +221,7 @@ def main():
                 raise RuntimeError("busy host: "+name)
         out.mkdir(parents=True,exist_ok=False)
         report={"status":"preflight","previous":str(prior),"build":build,"runs":[],
-            "interval_ms":a.interval,"orders":b.orders(a.pairs,20261210),
+            "interval_ms":a.interval,"samplers":a.samplers,"orders":b.orders(a.pairs,20261210),
             "limitations":["both arms use existing graph/CPU diagnostic build, not production throughput",
                 "system-wide counters; task identity retained in private raw plist",
                 "approximate window alignment based on sample timestamp; missing timestamps not fabricated",
@@ -192,7 +232,7 @@ def main():
         save()
         try:
             self_test()
-            pre=subprocess.run(command(a.interval,1),capture_output=True,timeout=20)
+            pre=subprocess.run(command(a.interval,1,a.samplers),capture_output=True,timeout=20)
             (out/"preflight.plist").write_bytes(pre.stdout);(out/"preflight.stderr").write_bytes(pre.stderr)
             if pre.returncode:raise RuntimeError("powermetrics preflight failed; run sudo -v in this SSH session")
             read_samples(pre.stdout)
@@ -210,7 +250,7 @@ def main():
                         try:
                             if arm=="B":
                                 # Finite maximum sample count even if supervisor is interrupted.
-                                proc=subprocess.Popen(command(a.interval,math.ceil(620000/a.interval)),
+                                proc=subprocess.Popen(command(a.interval,math.ceil(620000/a.interval),a.samplers),
                                     stdout=stream,stderr=err,stdin=subprocess.DEVNULL)
                                 time.sleep(2*a.interval/1000)
                                 if proc.poll() is not None:raise RuntimeError("sampler exited early")
