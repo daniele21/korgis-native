@@ -55,6 +55,16 @@ PROBE = r'''
                     (unsigned long)lim.width,(unsigned long)lim.height,(unsigned long)lim.depth,
                     (unsigned long)[g_device maxThreadgroupMemoryLength]);
             }
+            MTLSize lim=[g_device maxThreadsPerThreadgroup];
+            NSUInteger width=[pipeline threadExecutionWidth];
+            NSUInteger threads=tg.width*tg.height*tg.depth;
+            if (!width || threads%width || threads>[pipeline maxTotalThreadsPerThreadgroup] ||
+                tg.width>lim.width || tg.height>lim.height || tg.depth>lim.depth ||
+                [pipeline staticThreadgroupMemoryLength]+tg_mem>[g_device maxThreadgroupMemoryLength]) {
+                fprintf(stderr,"kn-pipeline-refused %s threads=%lu max=%lu\n",qwen4_kernel_names[kernel],
+                    (unsigned long)threads,(unsigned long)[pipeline maxTotalThreadsPerThreadgroup]);
+                return 0;
+            }
             uint32_t T=0,K=0,N=0,projections=0,slots=0,shared=0,masked=0,shared_type=0,shared_rb=0;
             uint32_t types[4]={0}, rows[4]={0}, rb[4]={0}, active_shared=0, specialized=0, nr=0;
             uint64_t logical=0;
@@ -85,7 +95,7 @@ PROBE = r'''
                 specialized=!mid && kernel!=QWEN4_K_MOE_DOWN_Q2K &&
                     qwen4_moe_mv_specialize(types[0],K);
                 nr=mid?(kernel==QWEN4_K_MOE_MID_Q4K_NR1?1:2):
-                    (specialized?qwen4_moe_mv_rows(types[0],K):2);
+                    (kernel==QWEN4_K_MOE_DOWN_REDUCE?4:(specialized?qwen4_moe_mv_rows(types[0],K):2));
                 if (T==1 && kernel!=QWEN4_K_MOE_DOWN_REDUCE) {
                     active_shared=shared && (!masked || (slots<32 && (a->slot_mask[0]&(1u<<slots))));
                     if (grid.height >= active_shared)
@@ -156,6 +166,7 @@ def parse_probe(raw, require_targets=True):
             any(t>device["tg_"+axis] for t,axis in zip(row["tg"],"xyz")) or
             row["static_mem"]+row["dynamic_mem"]>device["tg_mem"]):
             raise RuntimeError("dispatch exceeds recorded pipeline/device constraints")
+        if "weight_bytes" in row and not row["weight_bytes"]: row["weight_bytes"]=None
         row["threads"]=threads
         row["simd_groups"]=threads//row["width"]
         rows.append(row)
@@ -226,14 +237,14 @@ def main():
     p.add_argument("--previous",type=Path,help="completed Wave 3B result directory")
     p.add_argument("--out",type=Path)
     p.add_argument("--mode",choices=("probe","mid","down"),default="probe")
-    p.add_argument("--probe",type=Path,help="completed probe result directory (required for down)")
+    p.add_argument("--probe",type=Path,help="completed probe result directory (required for mid/down)")
     p.add_argument("--pairs",type=int,choices=(2,4,6),default=2)
     p.add_argument("--seed",type=int,default=20261210)
     p.add_argument("--quiet-host",action="store_true")
     a=p.parse_args()
     if a.self_test: return self_test()
-    if not(a.previous and a.out and a.quiet_host) or (a.mode=="down" and not a.probe):
-        p.error("previous, out, quiet-host required; down also requires probe")
+    if not(a.previous and a.out and a.quiet_host) or (a.mode!="probe" and not a.probe):
+        p.error("previous, out, quiet-host required; mid/down also require probe")
     if (platform.system(),platform.machine())!=("Darwin","arm64"):
         p.error("Apple Silicon required")
     if subprocess.check_output(["sysctl","-n","hw.model"],text=True).strip()!="Mac18,5":
@@ -275,33 +286,37 @@ def main():
                     source,report["build"]=b.build(out/"probe-build",True,False)
                 finally: b.modify=old
                 save()
-            elif a.mode=="down":
+            else:
                 probe=a.probe.resolve()
                 evidence=json.loads((probe/"summary.json").read_text())
                 if (evidence["status"]!="measurements_complete_review_required" or evidence["mode"]!="probe" or
                     evidence["previous"]!=str(prev) or evidence.get("parity")!="bitwise_pass"):
                     raise RuntimeError("completed matching pipeline probe required")
-                source=probe/"probe-build/source"
+                probe_source=probe/"probe-build/source"
                 build=evidence["build"]
                 for key,path in (("ds4_metal.m","ds4_metal.m"),("ds4_bench.c","ds4_bench.c"),("qwen4.metal","metal/qwen4.metal")):
-                    if baseline.digest(source/path)!=build["source_sha256"][key]:
+                    if baseline.digest(probe_source/path)!=build["source_sha256"][key]:
                         raise RuntimeError("probe source changed")
-                if baseline.digest(source/"ds4-bench")!=build["binary_sha256"] or baseline.digest(source/"speed-bench/promessi_sposi.txt")!=w.EXPECTED_FIXTURE:
+                if baseline.digest(probe_source/"ds4-bench")!=build["binary_sha256"] or baseline.digest(probe_source/"speed-bench/promessi_sposi.txt")!=w.EXPECTED_FIXTURE:
                     raise RuntimeError("probe binary/fixture changed")
                 matching=[r for r in evidence["pipeline_probe"]["unique_dispatch_signatures"]
                           if r["kernel"]=="kernel_qwen4_moe_down" and r["T"]==1 and r["K"]==512 and r["types"][0]==12]
-                if not matching: raise RuntimeError("Q4_K K512 down not observed; do not assume dtype")
-                report["build"]=build
+                if a.mode=="down":
+                    if not matching: raise RuntimeError("Q4_K K512 down not observed; do not assume dtype")
+                    source=probe_source
+                report["probe_build"]=build
                 report["probe"]=str(probe)
             report["active_binary_sha256"]=baseline.digest(source/"ds4-bench")
+            baseline.guard(initial)
             initial=baseline.host()
             for _ in range(5): time.sleep(2);baseline.guard(initial)
             report["initial_host"]=initial
-            def run(name,candidate,arm,pair,tokens,diagnostic,env):
-                r=phase.run_case(out/name,source,model,"D",tokens,diagnostic,initial,extra_env=env)
+            def run(name,candidate,arm,pair,tokens,diagnostic,env,run_source=None):
+                r=phase.run_case(out/name,run_source or source,model,"D",tokens,diagnostic,initial,extra_env=env)
                 phase.check_budget(r,94,701)
                 raw=(out/name/"native.log").read_text(errors="replace")
-                r.update(name=name,candidate=candidate,arm_name=arm,pair=pair,index_audit=b.parse_index(raw,r))
+                r.update(name=name,candidate=candidate,arm_name=arm,pair=pair,index_audit=b.parse_index(raw,r),
+                         binary_sha256=baseline.digest((run_source or source)/"ds4-bench"))
                 if diagnostic:
                     if (r["hashes"],r["frontier_array_hash"])!=(reference["hashes"],reference["frontier_array_hash"]):
                         raise RuntimeError("bitwise parity mismatch: "+name)
@@ -325,7 +340,7 @@ def main():
                 run("canary-control","baseline","control",0,16,True,{})
                 for name,env in candidates.items():
                     r=run("canary-"+name,name,"candidate",0,16,True,
-                          {**env,**({PROBE_ENV:"1"} if a.mode=="down" else {})})
+                          {**env,PROBE_ENV:"1"},run_source=probe_source)
                     if a.mode=="down":
                         expected_nr=int(env["DS4_QWEN4_MOE_MV_NR_12"])
                         expected_sg=int(env["DS4_QWEN4_MOE_MV_NSG_12"])
@@ -333,6 +348,13 @@ def main():
                                   if x["kernel"]=="kernel_qwen4_moe_down" and x["T"]==1 and x["K"]==512 and x["types"][0]==12]
                         if not observed or any(x["specialized"]!=1 or x["nr"]!=expected_nr or x["simd_groups"]!=expected_sg for x in observed):
                             raise RuntimeError("requested down specialization not effective: "+name)
+                    else:
+                        expected_nr=int(env["DS4_QWEN4_Q4K_MID_NR"])
+                        expected_sg=int(env["DS4_QWEN4_Q4K_MID_NSG"])
+                        observed=[x for x in r["pipeline_probe"]["unique_dispatch_signatures"]
+                                  if x["kernel"] in ("kernel_qwen4_moe_mid_q4k","kernel_qwen4_moe_mid_q4k_nr1") and x["T"]==1]
+                        if not observed or any(x["nr"]!=expected_nr or x["simd_groups"]!=expected_sg for x in observed):
+                            raise RuntimeError("requested mid geometry not effective: "+name)
                 report["parity"]="bitwise_pass";report["status"]="screening";save()
                 rng=random.Random(a.seed)
                 order={name:b.orders(a.pairs,a.seed+i) for i,name in enumerate(candidates)}
