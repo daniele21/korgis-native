@@ -150,3 +150,6 @@ First coordination checkpoint: KN-00 through KN-04, then dispatch KN-05/06/07 as
 
 ## Wave 6 M6 policy checkpoint — 2026-12-10
 - KN-19 exploratory lane, same owner/branch and frozen base. [Wave 6 protocol](research/2026-12-10-wave6-m6-policy-qualification.md): Wave 5 isolated Down speedup, HC parity refusal, regime correlation and sampler limitations reviewed. Worker/QoS, static/adaptive Down, lighter telemetry with corrected alignment, and HC numerical diagnostics published (`cf8d785`, `41abdcbe`, `1a4066b`). Native self-tests/builds and physical paired results pending. Formal gates unchanged; no production promotion.
+
+## Wave 7 Recount scheduling checkpoint — 2026-12-11
+- KN-19 exploratory lane, same owner/branch/frozen base. [Wave 7 protocol](research/2026-12-11-wave7-recount-scheduling.md): role-aware native Recount snapshots, observer A/B, fixed four-worker coordinator and worker QoS isolation, negative control, parser/native preflight. Physical qualification pending (`620d262`, `c8c886b`). No default promotion or formal gate closure; adaptive scheduling deferred until evidence.
