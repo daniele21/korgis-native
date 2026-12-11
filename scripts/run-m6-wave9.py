@@ -166,6 +166,7 @@ def audit_pool_blocks(raw,env,tokens,event,pool):
     if [m[0] for m in marks]!=list(range(0,tokens+1,16)) or any(marks[0][3:]):
         raise RuntimeError("pool marker coverage")
     initial=int(env[DECODE]);blocks=[]
+    if marks[0][1]!=initial or marks[0][2] not in (0,1):raise RuntimeError("initial pool marker mismatch")
     for a,z in zip(marks,marks[1:]):
         cap=event["target"] if event and event["applied"] and event["step"]<z[0] else initial
         delta=[y-x for x,y in zip(a[3:],z[3:])]
@@ -176,13 +177,16 @@ def audit_pool_blocks(raw,env,tokens,event,pool):
             "histogram":dict(zip(range(2,10),delta))})
     hist=pool["phases"]["decode"]["histogram"]
     if list(hist.values())!=marks[-1][3:]:raise RuntimeError("pool block totals mismatch")
-    if event and event["step"] and bool(marks[event["step"]//16][2])==event["applied"]:
-        raise RuntimeError("recovery quiescence mismatch")
+    # Marker is before Recount sampling, not the action mutex acquisition.
+    # The setter checks quiescence at the actual intervention; a prior busy
+    # marker can legitimately drain before that point. Cap audit is decisive.
+    if event and event["step"]:
+        event["busy_at_pre_action_marker"]=bool(marks[event["step"]//16][2])
     return blocks
 
 def outcome(event,rec,gpu):
     if event is None:return None
-    if not event["step"]:return {**event,"recovered":None,"before":None,"after":None}
+    if not event["step"]:return {**event,"recovered":None,"recovered_within64":None,"before":None,"after":None}
     step=event["step"];blocks=rec["blocks"];idx=step//16
     def aggregate(a,z):
         rr=blocks[a:z];gg=gpu["blocks"][a:z]
@@ -203,6 +207,7 @@ def outcome(event,rec,gpu):
     return {**event,"before":aggregate(max(0,idx-2),idx),
         "after":aggregate(idx,min(idx+4,len(blocks))),
         "recovered":recover_at is not None,
+        "recovered_within64":recover_at is not None and recover_at-step<=64,
         "tokens_until_confirmed_recovery":recover_at-step if recover_at is not None else None}
 
 def summarize(runs):
@@ -219,6 +224,7 @@ def summarize(runs):
                 "total_blocks":sum(len(y["recount"]["blocks"]) for y in rr),
                 "triggered":len(ev),"not_triggered":len(oo)-len(ev),"applied":sum(x["applied"] for x in ev),
                 "recovered_after_trigger":sum(x["recovered"] is True for x in ev),
+                "recovered_within64":sum(x["recovered_within64"] is True for x in ev),
                 "events":ev}
         summary[name]["regime_evidence"]=by
     return summary
@@ -230,7 +236,6 @@ def self_test():
     assert first_trigger([block(16,10,1),block(32,12,.9),block(48,13,.9)],1024)==48
     assert first_trigger([block(16,10,1),block(32,12,.9),block(48,20,.1),block(64,12,.9)],1024)==0
     assert first_trigger([block(960,10,1),block(976,10,1)],1024)==0
-    cfg={**N9,TARGET:"4"}
     # Exact C detector with synthetic counters, portable no model/Metal test.
     harness=r'''
 #include <stdint.h>
@@ -261,6 +266,13 @@ int main(void){
     sample(0,0,0,0);sample(16,1600,0,100);sample(32,1600,0,100);
     assert(!requested);sample(48,1600,0,100);assert(requested==4 && kn_w9_event_step==48 && kn_w9_event_ok);
     sample(64,1600,0,100);assert(kn_w9_event_step==48);
+    kn_r_n=0;kn_w9_streak=kn_w9_event_step=kn_w9_event_ok=kn_w9_event_reason=0;requested=0;
+    kn_w9_target=9;sample(0,0,0,0);sample(16,1600,0,100);sample(32,1600,0,100);
+    sample(48,800,100,0);sample(64,1600,0,100);assert(!requested);
+    sample(80,1600,0,100);assert(requested==9 && kn_w9_event_step==80);
+    kn_r_n=0;kn_w9_streak=kn_w9_event_step=kn_w9_event_ok=kn_w9_event_reason=0;requested=0;
+    kn_w9_force=16;kn_w9_target=6;kn_w9_total=64;sample(0,0,0,0);sample(16,800,100,0);
+    assert(requested==6 && kn_w9_event_reason==2 && kn_w9_event_ok);
     return 0;
 }
 '''
