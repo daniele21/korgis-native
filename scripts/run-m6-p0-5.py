@@ -17,8 +17,9 @@ p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
 r,b,w,phase,baseline,screen,v=p.r,p.b,p.w,p.phase,p.baseline,p.screen,p.v
 ENV="DS4_METAL_ENCODER_TIMELINE"
 
-def modify(source,bitmap):
-    p.modify(source,"cache",bitmap)
+def modify(source,bitmap,expected_source):
+    original=p.modify(source,"cache",bitmap)
+    if original!=expected_source:raise RuntimeError("prior cache8 source identity mismatch")
     instrument.modify(source)
     return {f:baseline.digest(source/f) for f in ("ds4.c","ds4_metal.m","ds4_bench.c","kn_recount.h","kn_wave8_gpu.inc","metal/qwen4.metal")}
 
@@ -65,7 +66,7 @@ def main():
             self_test();initial=baseline.host();baseline.guard(initial);r.native_probe(out)
             old=b.modify
             def patch(source,indexed,profile):
-                old(source,indexed,profile);return modify(source,bitmap)
+                old(source,indexed,profile);return modify(source,bitmap,prev["candidate_build"]["source_sha256"])
             try:b.modify=patch;source,report["build"]=b.build(out/"native-build",True,False)
             finally:b.modify=old
             baseline.guard(initial);save()
