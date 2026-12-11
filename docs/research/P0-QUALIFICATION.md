@@ -43,4 +43,4 @@ After reviewing successful cache4, use --target 6 --prior-cache "$KN_ROOT/<compl
 Keep summary.json, result.json, config.json, native.log, native.csv, build.log, probe.log, probe-build.log, host-samples.json, recount.json, gpu-blocks.json for each run. Include stopped reports. Do not commit raw logs, weights, private prompts, frontier vectors, build dirs, or absolute host paths. Report archive via private conversation.
 
 ## State
-Implementation published on exploratory branch, commits 11c7422, 4d37130, dd7dbbb. Source anchors and exact BF16 row mapping inspected; cache arithmetic checked offline. Native compilation, script self-tests and physical qualification pending. No new measured speedup, no formal gate closure, no main merge.
+Implementation published on exploratory branch, commits 11c7422, 4d37130, dd7dbbb. Source anchors and exact BF16 row mapping inspected; cache arithmetic checked offline. Physical campaigns completed on operator Mac; [reviewed P0 results](2026-12-11-p0-physical-results.md) record measured gains and limitations. No formal gate closure or main merge. [P0-5 protocol](P0-5-OPERATOR-PROFILE.md) is the next diagnostic lane.
