@@ -12,7 +12,7 @@ Updated 2026-12-11. This index is the entry point; the technical roadmap and exe
 | [Benchmark protocol](BENCHMARK-PROTOCOL.md) | Measurement and parity methodology |
 | [Runner design](RUNNER-DESIGN.md) | Exclusive physical execution |
 | [Dependency audit](audit/DS4-DEPENDENCIES.md) | Source boundaries |
-| [Historical execution checkpoints](research/EXECUTION-HISTORY.md) | Preserved chronological checkpoint log |
+| [Historical execution checkpoints](EXECUTION-HISTORY.md) | Preserved chronological checkpoint log |
 
 ## Research by topic
 - [Graph and hardware evidence, Wave 4](research/2026-12-10-wave4bc-graph-resource-evidence.md)
