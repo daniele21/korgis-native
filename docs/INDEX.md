@@ -7,6 +7,7 @@ Updated 2026-12-11. This index is the entry point; the technical roadmap and exe
 | [Current status](STATUS.md) | Objective, actual performance, qualification and limitations |
 | [Evidence register](research/EVIDENCE-REGISTER.md) | Findings by subsystem, measured outcomes, negative results, provenance |
 | [Physical P0 results](research/2026-12-11-p0-physical-results.md) | Reviewed matched P0 results and 2–12 GiB capacity sweep |
+| [P0-6A GEMV roofline](research/P0-6A-GEMV-ROOFLINE.md) | Reviewed P0-5 hotspots and real-weight bandwidth reference |
 | [P0-5 operator profile](research/P0-5-OPERATOR-PROFILE.md) | Producer-attributed Metal encoder diagnostics and review gates |
 | [P0 campaign](research/P0-QUALIFICATION.md) | Next experiments, reproducible commands, decision gates |
 | [Technical roadmap](ROADMAP.md) | Scope, architecture, release criteria |
