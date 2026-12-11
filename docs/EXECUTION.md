@@ -153,3 +153,6 @@ First coordination checkpoint: KN-00 through KN-04, then dispatch KN-05/06/07 as
 
 ## Wave 7 Recount scheduling checkpoint — 2026-12-11
 - KN-19 exploratory lane, same owner/branch/frozen base. [Wave 7 protocol](research/2026-12-11-wave7-recount-scheduling.md): role-aware native Recount snapshots, observer A/B, fixed four-worker coordinator and worker QoS isolation, negative control, parser/native preflight. Physical qualification pending (`620d262`, `c8c886b`). No default promotion or formal gate closure; adaptive scheduling deferred until evidence.
+
+## Wave 8 phase-aware worker pool checkpoint — 2026-12-11
+- KN-19 exploratory lane, same owner/branch/frozen base. Wave 7 completed 30 runs, exact 10 canaries; observer overhead negligible in two pairs, Background slowed decode ~15.9%, Utility not yet qualified. [Wave 8 protocol](research/2026-12-11-wave8-phase-pool-gpu.md) implements persistent nine-thread pool with separate phase active caps, six-pair unsampled Utility check and joint Recount/existing GPU wait timestamp blocks (`fc6a20d`, `f41e9a1`, `d65a6b4`, `f731894`). Source identity pinned to Wave 7 operator evidence. Physical compile/parity/performance pending; no default activation or formal gate closure. Expert-loading redesign and combined GPU policy remain gated on evidence.
