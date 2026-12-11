@@ -1,7 +1,7 @@
 # Execution board
 
-Last updated: 2026-12-09  
-Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. Candidate source import verified; physical provenance and inference remain unqualified.
+Last updated: 2026-12-11  
+Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. Candidate source import and exploratory physical inference verified; formal provenance, full baseline and release qualification remain open.
 
 ## Working model
 
@@ -116,46 +116,17 @@ At every PR or campaign record: task ID, hypothesis/scope, dependencies, exact b
 
 First coordination checkpoint: KN-00 through KN-04, then dispatch KN-05/06/07 as dependencies become ready. No need to wait for unrelated work. No implementation, benchmark or runner workflow has been executed by this planning commit.
 
-## Wave 0 checkpoint — 2026-12-09
-- KN-00: hosted import [run 48322189382](https://github.com/daniele21/korgis-native/actions/runs/48322189382) SUCCESS; exact upstream ref verified. Candidate merges planning parent fac51b08c112761c679056752ddeb3e971c8e931 with upstream 807d81acad0eef16bf07fd2b15bc2c502b68e5e3; byte-preserving overlay, original README archived. Independent recursive Git tree comparison: 3,528 upstream entries checked, zero SHA/mode mismatches; both trees untruncated. REVIEW until local checkout/binary/artifact lineage reconciled.
-- KN-01: [initial audit](audit/DS4-DEPENDENCIES.md) REVIEW; expanded native symbol/call map pending.
-- KN-02: [protocol](BENCHMARK-PROTOCOL.md) and [schema](../benchmarks/result.schema.json) REVIEW; correctness and harness implementation/validation still pending.
-- KN-03: [runner design](RUNNER-DESIGN.md) REVIEW; korgis-native absent from central allowlist; no permission mutation, physical dispatch blocked. Hosted candidate build is preliminary only, independent of physical G0/G1.
-- KN-04: [inventory](LOCAL-INVENTORY.md) script prepared; BLOCKED pending physical read-only evidence. No model downloaded.
-- KN-05: preliminary hosted build workflow committed on integration branch (push event required; status must be verified); physical provenance/build qualification remains BLOCKED until dependencies clear. No code has been refactored.
+## Current exploratory research lanes (2026-12-11)
 
-## Operator inventory checkpoint — 2026-12-09
-- [Inventory evidence](evidence/20261209-operator-inventory.json): Apple M6, 32 GiB, 12 logical cores, macOS 27.0.1, exact source pin and clean tracked checkout. Model SHA-256 captured (local artifact identity only); file 66,253,568,128 bytes = 61.70 GiB, not the 60.86 GiB in upstream documentation. Publisher hash not independently retrieved; do not infer equality or corruption. Existing server/bench binary hashes captured; source linkage not proven. KN-04 REVIEW pending layout and GPU/SSD characterization. Do not rehash entire GGUF just to compare size.
-- Added header-only GGUF inspection and isolated local reference/candidate build scripts (not yet executed on Mac). Build is explicitly non-inference and may proceed as preliminary evidence while G0 remains open. Hosted run [48322910253](https://github.com/daniele21/korgis-native/actions/runs/48322910253) still queued when checked. No permission change or native edits.
+The chronological checkpoints have moved to [EXECUTION-HISTORY.md](EXECUTION-HISTORY.md); no historical evidence removed. See [current status](STATUS.md), [evidence register](research/EVIDENCE-REGISTER.md), and [P0 qualification](research/P0-QUALIFICATION.md).
 
-## Physical build checkpoint — 2026-12-09
-- [Operator header/build evidence](evidence/20261209-header-build.json): both reference and candidate 9f3c0462b8885789ac61c03416196ff271c504fd built all four native targets and passed --help on M6. 912 tensors, 123 Q4_K / 454 BF16 / 335 F32; all known spans validated. Trailing 902822016 bytes explain file-vs-payload size discrepancy arithmetically; content/provenance of tail unknown. KN-04 remains REVIEW (publisher/host characterization outstanding); KN-05 REVIEW (build evidence obtained, no runtime tests).
-- Added preliminary manual A/B harness scripts/run-local-baseline.py: fixed prior build identities, exclusive operator lane, pressure/swap/timeout guard, diagnostic logits canary separate from teacher-forced throughput. This is a narrow exploratory campaign, not full KN-06/07/08 qualification. Full API/MCB, telemetry and cache evidence remain open. No source changes and no merge.
+| Priority | Task association | Owner / scope | State |
+|---|---|---|---|
+| P0-1 | KN-08 / KN-22 | evidence lane: frozen reference vs consolidated | ACTIVE exploratory; runner published, native results pending |
+| P0-2 | KN-17 | memory lane: guarded capacity escalation | ACTIVE exploratory; first 2 vs 4 GiB |
+| P0-3 | KN-19 | Metal lane: MoE Down isolated/native | ACTIVE exploratory; microbench gate, paired native run pending |
+| P0-4 | KN-19 | graph lane: GDN QKV/gate paired projection | ACTIVE exploratory; exact-shape source candidate, native compile/parity pending |
+| P1 | KN-18 / KN-19 | loading and task-level scheduling | DEFERRED behind P0; independent diagnostics possible |
+| P2 | KN-20 / KN-21 | quantization and MTP | DEFERRED pending separate quality protocol |
 
-## Host preflight repair — 2026-12-09
-- Operator baseline attempt stopped at host preflight: unrecognized swap counter. No model loaded and no numerical/performance results. Cause: text parser required K/M/G/T suffix; actual local output not supplied. Replace with Darwin xsw_usage binary byte counters first, validated textual fallback, diagnostic raw output on failure. Preserve normal-pressure and 64 MiB swap-growth guards; never assume missing counters equal zero. Add offline parser/guard self-tests, live --host-check, and preflight failure summary. No native build changes; reuse exact binaries. KN-08 remains unqualified pending physical rerun.
-
-## Physical memory-pressure blocker — 2026-12-09
-- Operator run at harness 7397c6cd731b133c8ff437c3b93288991d79b7ce: 7/7 parser tests PASS; binary swap read succeeded. Initial pressure 1, swap used 27,580,104,704 bytes; failure pressure 2, swap 28,550,692,864 bytes (+970,588,160 bytes). First case did not complete; no inference result or performance claim. High initial swap is not proof of active paging by itself. Preserve prior native log; do not retry unchanged auto-cache profile.
-- Source inspection (ds4.c:73990–74087 at upstream pin): Qwen SSD budget min(7/8 physical host memory, Metal recommended working set), not live available RAM; fixed static + graph + routed staging + 2 GiB overhead. Explicit byte target includes prefill staging. Hypothesis: host contention plus automatic cache sizing; not proven until native startup log and matched smaller-budget measurements. Proposed 2 GiB target / chunk 128 initial profile, both arms identical, with no safety relaxation. Normal pressure and 64 MiB swap-growth gates unchanged. Add 10s host stability check, exact cache expert count and rounded native allocation logs, failed-case log tail and offending sample, plus canary-only option and tests. No native changes, no rebuild. Future KN-17 should distinguish physical capacity from live host headroom and quantify tradeoffs.
-
-## Auto-cache startup evidence — 2026-12-09
-- Operator-provided native log confirms Apple M6 Metal 4 tensor API, BF16 n-grams disk-only (38.15 GiB), static locked 5.41 GiB, graph reserve 1.72 GiB, staging 0.84 GiB, 9,095 expert slots (14.99 GiB), planned total 22.96 GiB, ctx/prefill cap 2048. Prefill at 512 completed and decode hashes for steps 0–2 were emitted before the supervisor stopped on pressure 2 and +970,588,160 bytes swap. This is partial execution evidence, not full numerical parity, throughput, or measured resident footprint. The 2 GiB explicit cache target includes staging; expected persistent cache approximately 1.16 GiB before slot rounding and other limits. Keep current 2 GiB / chunk 128 profile for first controlled A/B, then test larger targets (4/8/12 GiB as admitted) without changing workload or relaxing pressure guards. No new native change or physical execution in this checkpoint.
-
-## Central physical baseline attempt — 2026-12-10
-- Exact harness f2875494d7ab60c7da22ef62f18a6ca85177d48f, owner-scoped central job 48426437717. Host and binary identity checks passed, 9 parser/guard tests passed. Target 2 GiB and chunk 128 yielded 5.41 GiB static, 0.40 GiB graph reserve, 0.84 GiB staging and 701 cached experts (1.16 GiB); 7.81 GiB planned versus 22.96 GiB auto. Initial swap 19,155,386,368 B; pressure warning and 19,456,327,680 B swap (+300,941,312 B) after about 2 seconds. Zero completed cases; no throughput/parity claims. Strict supervisor stopped; private report artifact upload succeeded. No retry with same profile while headroom unresolved. One-shot inference workflow removed from central main; read-only host telemetry requested, no process termination or reboot. KN-08 blocked by host conditions; KN-17 hypothesis remains open.
-
-## Exploratory M6 kernel research checkpoint — 2026-12-10
-- KN-19 exploratory lane (formal dependency gate remains BLOCKED): owner Metal research lane, branch `experiment/phase-aware-expert-cache`, source pin `bcead18b6733f7a18f88660a659490a7e6e1738c`, Wave 3B bitmap reference. [Regime/HC/MoE protocol](research/2026-12-10-wave5d-regime-hc-moe.md) records independent experiments, identity, bitwise gates and next physical commands. Implementation commits `7ffe362`, `d3993f8`, `65117a5`, `4cd6255`, `f66c6f3`. Physical compile/self-tests and paired measurements pending; no performance promotion, production change or gate closure.
-
-## Wave 6 M6 policy checkpoint — 2026-12-10
-- KN-19 exploratory lane, same owner/branch and frozen base. [Wave 6 protocol](research/2026-12-10-wave6-m6-policy-qualification.md): Wave 5 isolated Down speedup, HC parity refusal, regime correlation and sampler limitations reviewed. Worker/QoS, static/adaptive Down, lighter telemetry with corrected alignment, and HC numerical diagnostics published (`cf8d785`, `41abdcbe`, `1a4066b`). Native self-tests/builds and physical paired results pending. Formal gates unchanged; no production promotion.
-
-## Wave 7 Recount scheduling checkpoint — 2026-12-11
-- KN-19 exploratory lane, same owner/branch/frozen base. [Wave 7 protocol](research/2026-12-11-wave7-recount-scheduling.md): role-aware native Recount snapshots, observer A/B, fixed four-worker coordinator and worker QoS isolation, negative control, parser/native preflight. Physical qualification pending (`620d262`, `c8c886b`). No default promotion or formal gate closure; adaptive scheduling deferred until evidence.
-
-## Wave 8 phase-aware worker pool checkpoint — 2026-12-11
-- KN-19 exploratory lane, same owner/branch/frozen base. Wave 7 completed 30 runs, exact 10 canaries; observer overhead negligible in two pairs, Background slowed decode ~15.9%, Utility not yet qualified. [Wave 8 protocol](research/2026-12-11-wave8-phase-pool-gpu.md) implements persistent nine-thread pool with separate phase active caps, six-pair unsampled Utility check and joint Recount/existing GPU wait timestamp blocks (`fc6a20d`, `f41e9a1`, `d65a6b4`, `f731894`). Source identity pinned to Wave 7 operator evidence. Physical compile/parity/performance pending; no default activation or formal gate closure. Expert-loading redesign and combined GPU policy remain gated on evidence.
-
-## Wave 9 regime recovery checkpoint — 2026-12-11
-- KN-19 exploratory lane, same owner/branch/frozen base. Wave 8 completed 44 runs; Utility four-worker noninferiority screen passed, phase-aware cap works but no decode advantage, one spontaneous ~12 tok/s event with both coordinator and worker Efficiency residency and increased observed GPU time. [Wave 9 protocol](research/2026-12-11-wave9-regime-recovery.md): coordinator Background controls, six-worker cap, 1024-token natural regime recovery vs sham with forced transition parity canaries (`0764a3c`, `e6e7bcf`, `128eb7e`). Portable C detector test passed, retrospective detector triggers only slow run at token 48 among 20 sampled full Wave 8 runs. Native build, parity, physical measurements and recovery efficacy pending. No main merge or default activation; formal gates unchanged.
+All lanes on experiment/phase-aware-expert-cache, frozen base bcead18b6733f7a18f88660a659490a7e6e1738c. Build/run in isolated directories and serialize physical host use. P0 implementation commits 11c7422, 4d37130, dd7dbbb. Formal task dependency states above unchanged; these are bounded research activities, not gate closure. No production merge or default promotion. Wave 7–9 completed 118 physical runs, 34 canaries. Wave 9 recovery 0/2 actual changes; no continued controller tuning as P0. Read the protocol before running and record failures, not just successes.
