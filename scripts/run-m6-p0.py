@@ -69,8 +69,8 @@ def modify(source,mode,bitmap_source):
                 "const bool kn_down=kn_policy && __atomic_load_n(&kn_w8_phase,__ATOMIC_ACQUIRE)==1 && kernel==QWEN4_K_MOE_DOWN && addresses")
             metal.write_text(w.replace_once(metal.read_text(),region(base),changed))
     if mode=="gdn":
-        # Same existing BF16 kernel and row reduction; one dispatch instead
-        # of two independent QKV/Z launches. No new layout or arithmetic.
+        # Same existing BF16 paired-row helper and row reduction; one dispatch
+        # instead of two independent QKV/Z launches. No new weight layout.
         # Mark decode phase only at existing bench boundary.
         s=core.read_text()
         start=s.index("static bool qwen4_graph_linear(")
@@ -96,6 +96,27 @@ def modify(source,mode,bitmap_source):
     }
 #endif""")
         core.write_text(s[:start]+g+s[end:])
+        # Upstream multi-output GEMV otherwise falls through to per-row
+        # qwen4_row_dot, losing the original paired-row fast path. Preserve
+        # the exact qwen4_bf16_rows<true> path for the two aligned matrices.
+        shader=source/"metal/qwen4.metal";ms=shader.read_text()
+        anchor="    if (args.n_out == 1 && args.types[0] == 30 && r0 + 1 < total) {"
+        ms=w.replace_once(ms,anchor,'''    if (args.n_tokens == 1 && args.n_out == 2 &&
+        args.in_dim == 2048u && args.types[0] == 30u && args.types[1] == 30u &&
+        args.out_rows[0] == 8192u && args.out_rows[1] == 4096u && r0 + 1 < total) {
+        const bool second = r0 >= args.out_rows[0];
+        const uint row = second ? r0 - args.out_rows[0] : r0;
+        device const ushort *w = (device const ushort *)(second ? w1 : w0) + (uint64_t)row * args.in_dim;
+        device float *o = second ? o1 : o0;
+        const float2 val = qwen4_bf16_rows<true>(w, xt, args.in_dim, tiisg);
+        if (tiisg == 0) {
+            o[row] = val.x;
+            o[row + 1] = val.y;
+        }
+        return;
+    }
+'''+anchor)
+        shader.write_text(ms)
         s=metal.read_text()
         a="static int ds4_gpu_stream_expert_pread_pool_enabled(void) {"
         s=w.replace_once(s,a,'''static uint64_t kn_p0_gdn_calls;
