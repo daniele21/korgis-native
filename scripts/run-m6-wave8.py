@@ -43,7 +43,7 @@ MODES={
 POOL_CONFIG=r'''
 static uint32_t kn_w8_active_cap,kn_w8_prefill_cap,kn_w8_decode_cap;
 static unsigned kn_w8_phase;
-static uint64_t kn_w8_hist[2][10];
+static uint64_t kn_w8_hist[2][10],kn_w8_serial[2],kn_w8_fallback[2];
 static uint32_t kn_w8_cap_env(const char *name,uint32_t capacity){
     const char *s=getenv(name);
     if(!s)return capacity;
@@ -68,7 +68,7 @@ void kn_w8_pool_decode(void){
        g_stream_expert_pread_pool_remaining_workers ||
        g_stream_expert_pread_pool_tasks!=NULL ||
        g_stream_expert_pread_pool_thread_count!=ds4_gpu_stream_expert_pread_thread_limit())abort();
-    kn_w8_phase=1;
+    __atomic_store_n(&kn_w8_phase,1u,__ATOMIC_RELEASE);
     __atomic_store_n(&kn_w8_active_cap,kn_w8_decode_cap,__ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_stream_expert_pread_pool_mutex);
 }
@@ -79,6 +79,9 @@ void kn_w8_pool_dump(void){
         fprintf(stderr,"kn-w8-pool-hist %u",p);
         for(unsigned i=2;i<=9;i++)fprintf(stderr," %llu",(unsigned long long)kn_w8_hist[p][i]);
         fputc('\n',stderr);
+        fprintf(stderr,"kn-w8-pool-path %u %llu %llu\n",p,
+            (unsigned long long)__atomic_load_n(&kn_w8_serial[p],__ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&kn_w8_fallback[p],__ATOMIC_RELAXED));
     }
     pthread_mutex_unlock(&g_stream_expert_pread_pool_mutex);
 }
@@ -97,8 +100,21 @@ def modify(source):
         POOL_PHASE+"\nstatic int ds4_gpu_stream_expert_pread_pool_enabled(void) {")
     s=w.replace_once(s,"    g_stream_expert_pread_pool_tasks = tasks;\n    g_stream_expert_pread_pool_n_tasks = n_tasks;",
         "    if(n_workers<2 || n_workers>9 || n_workers>__atomic_load_n(&kn_w8_active_cap,__ATOMIC_ACQUIRE))abort();\n"
-        "    kn_w8_hist[kn_w8_phase][n_workers]++;\n"
+        "    kn_w8_hist[__atomic_load_n(&kn_w8_phase,__ATOMIC_ACQUIRE)][n_workers]++;\n"
         "    g_stream_expert_pread_pool_tasks = tasks;\n    g_stream_expert_pread_pool_n_tasks = n_tasks;")
+    # Serial calls are legitimate; temporary threads bypass the registered
+    # persistent pool's QoS and cannot be accepted as equivalent evidence.
+    start=s.index("static int ds4_gpu_stream_expert_pread_tasks(")
+    end=s.index("static void ds4_gpu_stream_expert_cache_warn_mlock_failure(",start)
+    segment=s[start:end]
+    segment=w.replace_once(segment,"    if (n_workers <= 1) {\n        ds4_gpu_stream_expert_pread_worker_args wa = {",
+        "    if (n_workers <= 1) {\n"
+        "        __atomic_fetch_add(&kn_w8_serial[__atomic_load_n(&kn_w8_phase,__ATOMIC_ACQUIRE)],1ull,__ATOMIC_RELAXED);\n"
+        "        ds4_gpu_stream_expert_pread_worker_args wa = {")
+    segment=w.replace_once(segment,"        pthread_t threads[18];",
+        "        __atomic_fetch_add(&kn_w8_fallback[__atomic_load_n(&kn_w8_phase,__ATOMIC_ACQUIRE)],1ull,__ATOMIC_RELAXED);\n"
+        "        pthread_t threads[18];")
+    s=s[:start]+segment+s[end:]
     anchor="static int ds4_gpu_wait_command_buffer(id<MTLCommandBuffer> cb, const char *label) {\n    [cb waitUntilCompleted];"
     s=w.replace_once(s,anchor,'#include "kn_wave8_gpu.inc"\n'+anchor+"\n    kn_w8_gpu_observe(cb);")
     metal.write_text(s)
@@ -117,7 +133,7 @@ def modify(source):
     inc=source/"kn_wave8_gpu.inc";inc.write_bytes(INC.read_bytes())
     return {f.name:baseline.digest(f) for f in (metal,bench,source/"kn_recount.h",inc)}
 
-def pool_audit(raw,env):
+def pool_audit(raw,env,require_peak=True):
     cfg=re.findall(r"^kn-w8-pool-config capacity=(\d+) prefill=(\d+) decode=(\d+)$",raw,re.M)
     expect=tuple(int(env[k]) for k in (THREADS,PREFILL,DECODE))
     if len(cfg)!=1 or tuple(map(int,cfg[0]))!=expect:raise RuntimeError("pool config mismatch")
@@ -128,12 +144,21 @@ def pool_audit(raw,env):
         if p in rows or len(h)!=8 or any(x<0 for x in h):raise RuntimeError("invalid pool histogram")
         rows[p]=dict(zip(range(2,10),h))
     if set(rows)!={0,1}:raise RuntimeError("missing pool histogram")
+    paths={}
+    for p,serial,fallback in re.findall(r"^kn-w8-pool-path (\d+) (\d+) (\d+)$",raw,re.M):
+        p,serial,fallback=map(int,(p,serial,fallback))
+        if p in paths:raise RuntimeError("duplicate pool path counters")
+        paths[p]=(serial,fallback)
+    if set(paths)!={0,1}:raise RuntimeError("missing pool path counters")
+    if any(v[1] for v in paths.values()):raise RuntimeError("temporary pread workers bypass registered QoS")
     result={"capacity":expect[0],"phases":{}}
     for p,label,cap in ((0,"startup_prefill",expect[1]),(1,"decode",expect[2])):
         hist=rows[p]
-        if not sum(hist.values()) or max(k for k,v in hist.items() if v)!=cap:
+        peak=max((k for k,v in hist.items() if v),default=0)
+        if peak>cap or (require_peak and peak!=cap):
             raise RuntimeError("requested active cap not exercised: "+label)
-        result["phases"][label]={"active_cap":cap,"admitted_batches":sum(hist.values()),"histogram":hist}
+        result["phases"][label]={"active_cap":cap,"observed_peak":peak,"admitted_batches":sum(hist.values()),
+            "serial_batches":paths[p][0],"temporary_fallback_batches":paths[p][1],"histogram":hist}
     return result
 
 def union(xs):
@@ -192,7 +217,7 @@ def self_test():
     r.self_test()
     assert union([(1,3),(2,5),(7,8)])==5
     cfg=config(9,9,4)
-    a=pool_audit("kn-w8-pool-config capacity=9 prefill=9 decode=4\nkn-w8-pool-hist 0 0 0 0 0 0 0 0 2\nkn-w8-pool-hist 1 0 0 2 0 0 0 0 0\n",cfg)
+    a=pool_audit("kn-w8-pool-config capacity=9 prefill=9 decode=4\nkn-w8-pool-hist 0 0 0 0 0 0 0 0 2\nkn-w8-pool-hist 1 0 0 2 0 0 0 0 0\nkn-w8-pool-path 0 0 0\nkn-w8-pool-path 1 1 0\n",cfg)
     assert a["phases"]["decode"]["active_cap"]==4
     try:pool_audit("",cfg)
     except RuntimeError:pass
@@ -231,7 +256,7 @@ def main():
         out.mkdir(parents=True,exist_ok=False)
         report={"status":"preflight","mode":args.mode,"previous":str(args.previous.resolve()),"cases":cases,"runs":[],
             "limitations":["fixed persistent pool capacity; active cap changes only at quiescent decode boundary",
-                "pool audit counts admitted multiworker batches, not serial reads or fixed core placement",
+                "pool audit counts admitted multiworker batches, serial calls and temporary fallback; no fixed core placement",
                 "Recount includes parked workers; CPU shares not wall-clock occupancy",
                 "GPU union from main-thread existing completed command-buffer waits only; not total GPU busy or frequency",
                 "GPU observer paired controls; no additional waits or external sampler",
@@ -257,7 +282,7 @@ def main():
                 phase.check_budget(result,94,701)
                 raw=(out/label/"native.log").read_text(errors="replace")
                 result.update(name=label,candidate=name,arm_name="candidate" if arm=="B" else "control",
-                         pair=pair,index_audit=b.parse_index(raw,result),role_audit=r.audit(raw,env),pool_audit=pool_audit(raw,env))
+                         pair=pair,index_audit=b.parse_index(raw,result),role_audit=r.audit(raw,env),pool_audit=pool_audit(raw,env,require_peak=not canary))
                 if RECOUNT in env:
                     result["recount"]=r.parse(raw,tokens,int(env[THREADS]),result["role_audit"]["coordinator_tid"])
                     baseline.write_json(out/label/"recount.json",result["recount"])
