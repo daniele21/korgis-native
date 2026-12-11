@@ -38,7 +38,7 @@ FINALISTS={name:({k:v for k,v in a.items() if k!=RECOUNT},
            for name,(a,z) in CASES.items() if name!="observer"}
 
 def modify(source):
-    hashes=p.modify(source,"workers")
+    p.modify(source,"workers")
     metal=source/"ds4_metal.m";s=metal.read_text()
     s=w.replace_once(s,'                        !strcmp(kn_qos,"utility")?QOS_CLASS_UTILITY:QOS_CLASS_UNSPECIFIED;',
         '''                        !strcmp(kn_qos,"utility")?QOS_CLASS_UTILITY:
@@ -167,13 +167,37 @@ def self_test():
 
 def native_probe(out):
     source=out/"recount-probe.c";exe=out/"recount-probe"
-    source.write_text('#include "kn_recount.h"\nint main(void){setenv("DS4_KN_RECOUNT","1",1);kn_r_init();kn_r_probe();return 0;}\n')
+    source.write_text(r'''
+#include "kn_recount.h"
+static _Atomic int done;
+static void *worker(void *arg) {
+    (void)arg;
+    kn_recount_register_worker(0);
+    while(!atomic_load(&done))usleep(1000);
+    return NULL;
+}
+int main(void){
+    setenv("DS4_KN_RECOUNT","1",1);kn_r_init();kn_r_probe();
+    pthread_t thread;
+    if(pthread_create(&thread,NULL,worker,NULL))return 2;
+    uint64_t tid=0;
+    for(unsigned i=0;i<1000 && !tid;i++){tid=atomic_load(&kn_r_ids[1]);if(!tid)usleep(1000);}
+    if(!tid)kn_r_die("probe worker registration");
+    kn_r_reply r;kn_r_read(tid,&r);
+    atomic_store(&done,1);
+    if(pthread_join(thread,NULL))return 3;
+    puts("KN_RECOUNT_WORKER_PROBE=PASS");
+    return 0;
+}
+''')
     with (out/"probe-build.log").open("w") as log:
-        subprocess.run(["clang","-std=c11","-D_DARWIN_C_SOURCE","-O2","-I",str(HEADER.parent),str(source),"-o",str(exe)],
+        subprocess.run(["clang","-std=c99","-D_DARWIN_C_SOURCE","-O2","-I",str(HEADER.parent),str(source),"-o",str(exe)],
                        stdout=log,stderr=subprocess.STDOUT,check=True,timeout=60)
     with (out/"probe.log").open("w") as log:
         subprocess.run([str(exe)],stdout=log,stderr=subprocess.STDOUT,check=True,timeout=15)
-    if "KN_RECOUNT_NATIVE_PROBE=PASS" not in (out/"probe.log").read_text():raise RuntimeError("Recount native preflight failed")
+    raw=(out/"probe.log").read_text()
+    if not all(x in raw for x in ("KN_RECOUNT_NATIVE_PROBE=PASS","KN_RECOUNT_WORKER_PROBE=PASS")):
+        raise RuntimeError("Recount native preflight failed")
 
 def main():
     a=argparse.ArgumentParser(description=__doc__)
