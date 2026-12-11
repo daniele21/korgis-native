@@ -1,6 +1,6 @@
 # P0-5 — producer-attributed Metal encoder profiling
 
-Status: implementation on exploratory branch; physical compile, canaries and profiling pending. No default changes. [Physical P0 results](2026-12-11-p0-physical-results.md) · [Runner](../../scripts/run-m6-p0-5.py).
+Status: physical campaign completed, 4 bitwise canaries and 8 full benchmarks. See [reviewed results and P0-6A](P0-6A-GEMV-ROOFLINE.md). No default changes. [Physical P0 results](2026-12-11-p0-physical-results.md) · [Runner](../../scripts/run-m6-p0-5.py).
 
 ## Protocol
 - Same frozen DS4 source plus exact qualified P0 cache8 candidate hashes, fixture, 512 prompt/chunk128/ctx2048, 256 teacher-forced tokens, no MTP; 1 GiB prefill, 2 or 8 GiB decode, four Utility workers.
