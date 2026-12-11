@@ -49,7 +49,7 @@ class Reader:
             else: raise ValueError("unsupported array element type")
         else: raise ValueError("unsupported metadata type")
 
-def inspect(path):
+def inspect(path, *, include_tensors=False):
     with path.open("rb") as f:
         size=os.fstat(f.fileno()).st_size
         r=Reader(f)
@@ -97,7 +97,7 @@ def inspect(path):
             if data_start+prev_end>size: raise ValueError("tensor extends beyond file")
         ngrams=[x for x in tensors if "per_layer_token_embd" in x["name"] or "ngram" in x["name"].lower()]
         unknown=[x["name"] for x in tensors if "bytes" not in x]
-        return {"schema_version":1,"file_bytes":size,"tensor_count":nt,"metadata":meta,
+        return {**({"tensors":tensors} if include_tensors else {}),"schema_version":1,"file_bytes":size,"tensor_count":nt,"metadata":meta,
                 "data_start":data_start,"type_counts":dict(collections.Counter(x.get("type",str(x["ggml_type"])) for x in tensors)),
                 "ngram_candidates":ngrams,"unknown_tensor_types_count":len(unknown),
                 "known_payload_bytes":sum(x.get("bytes",0) for x in tensors),
