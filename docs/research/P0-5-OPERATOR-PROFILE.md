@@ -14,6 +14,7 @@ Each B run: encoder-timeline.tsv (B/E upstream rows, S producer tags), operator-
 Review attribution fraction, stage-layer and observed-CB coverage first; rank only measured groups. Raw encoder shares not exclusive wall shares. The profiler may miss owned command buffers and multiple kernels may share one encoder. No fabricated per-dispatch timings, physical DRAM/SSD traffic, ALU occupancy or saturation. If coverage is poor, improve producer IDs/owned buffer instrumentation before tuning. If overhead is material, use profile for hypotheses only and confirm via isolated kernel and unprofiled full-model comparisons.
 
 ## Run
+One-command operator wrapper: `bash scripts/run-m6-p0-5-suite.sh` after checkout and pull. Defaults to two pairs per capacity, requires a clean working tree, and creates a single timestamped evidence ZIP on normal completion or handled failure. Equivalent direct runner invocation:
 ```bash
 cd "$HOME/Personal/korgis-native"
 git switch experiment/phase-aware-expert-cache
