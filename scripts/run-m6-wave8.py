@@ -21,6 +21,10 @@ PREFILL="DS4_KN_POOL_PREFILL"
 DECODE="DS4_KN_POOL_DECODE"
 GPU="DS4_KN_GPU_BLOCKS"
 INC=ROOT/"experiments/kn_wave8_gpu.inc"
+# Exact Wave 7 sources qualified by operator evidence (30 completed runs).
+WAVE7_HASHES={"ds4_metal.m":"c28aad490862690c0dee969e11dd60710f0a22efb630c1d2d47afd74dc9d0909",
+              "ds4_bench.c":"83ba40c7659cfa06b7c062c355bb3e46b1971fbe284888635d4985aa405bb015",
+              "kn_recount.h":"fe599547d3631de4ed489a000e9ad0a92294707ef90f7362d68da9f007861573"}
 def config(cap,prefill,decode,qos="initiated",sample=True,gpu=False):
     e={THREADS:str(cap),PREFILL:str(prefill),DECODE:str(decode)}
     if qos:e[QOS]=qos
@@ -88,7 +92,7 @@ void kn_w8_pool_dump(void){
 '''
 
 def modify(source):
-    r.modify(source)
+    if r.modify(source)!=WAVE7_HASHES:raise RuntimeError("qualified Wave 7 source identity mismatch")
     metal=source/"ds4_metal.m";s=metal.read_text()
     s=w.replace_once(s,"static uint32_t ds4_gpu_stream_expert_pread_thread_count(uint32_t n_tasks) {",
         POOL_CONFIG+"\nstatic uint32_t ds4_gpu_stream_expert_pread_thread_count(uint32_t n_tasks) {")
@@ -207,6 +211,7 @@ def parse_gpu(raw,tokens,expected_bytes,recount):
             "coordinator":rr["coordinator"],"workers":rr["workers"],"tps":16/wall})
     return {"blocks":blocks,"valid_wait_samples":len(cbs),"invalid_timestamps":marks[-1][2],
         "clock_overlap_fraction":full_clipped/all_union,
+        "valid_timestamp_fraction":len(cbs)/(len(cbs)+marks[-1][2]),
         "limitations":["only observed completed command buffers through main-thread wait wrapper",
             "GPU union is not GPU occupancy, frequency or per-kernel execution",
             "outside observed GPU is not proven GPU idle",
@@ -255,6 +260,7 @@ def main():
                 raise RuntimeError("busy host: "+name)
         out.mkdir(parents=True,exist_ok=False)
         report={"status":"preflight","mode":args.mode,"previous":str(args.previous.resolve()),"cases":cases,"runs":[],
+            "qualified_wave7_source_sha256":WAVE7_HASHES,
             "limitations":["fixed persistent pool capacity; active cap changes only at quiescent decode boundary",
                 "pool audit counts admitted multiworker batches, serial calls and temporary fallback; no fixed core placement",
                 "Recount includes parked workers; CPU shares not wall-clock occupancy",
@@ -267,7 +273,7 @@ def main():
         save()
         try:
             self_test();initial=baseline.host();baseline.guard(initial)
-            r.native_probe(out)
+            if any(RECOUNT in env for pair in cases.values() for env in pair):r.native_probe(out)
             old=b.modify
             def patched(source,indexed,profile):
                 old(source,indexed,profile);return modify(source)
