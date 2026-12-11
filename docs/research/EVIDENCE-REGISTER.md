@@ -20,5 +20,8 @@ Operator archives (not committed): korgis-m6-kernel-evidence.zip; korgis-native-
 ## Common baseline and measurement caveats
 Cache D standard 256-token decode 61903 hits, 20017 misses, 19410 evictions, 35419521024 logical pread bytes (138.36 MB/token, decimal); 75.57% hits. A logical read is not a physical SSD transfer. Recount CPU times cumulative; GPU interval union not kernel occupancy; outside observed GPU intervals not proven idle. Regime-conditioned comparison descriptive, not primary A/B. Workload fixed, no global cache purge. All candidate decisions remain exploratory until formal parity/quality/integration gates close.
 
+## P0 physical campaigns
+[Physical P0 results and provenance](2026-12-11-p0-physical-results.md): all seven campaigns completed; 16 bitwise canaries and 68 full runs. Consolidated candidate +2.325% median paired decode vs frozen DS4, 0/6 slow vs 2/6; capacity 8/12 GiB identical logical reads and evictions, no throughput gain. Native Down and GDN fusion small gains, defer promotion. See linked table for exact paired outcomes and cache counters.
+
 ## Decision backlog
-P0 baseline, cache capacity, MoE Down native, GDN fusion. P1 loader and process policy, output projection; P2 quantization/MTP with separate quality gates. See [P0 plan](P0-QUALIFICATION.md).
+[P0-5 operator profiling](P0-5-OPERATOR-PROFILE.md) implemented, awaiting physical qualification; synchronization audit, hotspot-guided graph fusion, cache lifecycle and long decode remain open. P1 loader and process policy, output projection; P2 quantization/MTP with separate quality gates. See [P0 plan](P0-QUALIFICATION.md).
