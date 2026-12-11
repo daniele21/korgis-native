@@ -1,6 +1,8 @@
 /* Wave 8, isolated ds4_metal.m insertion after existing pread counters.
  * GPU samples from existing waits only. No new waits, encoders or submissions.
  * All collection and printing by benchmark main thread. */
+#include <mach/mach_time.h>
+static mach_timebase_info_data_t kn_w8_gpu_tb;
 #define KN_W8_MAX_CB 32768u
 #define KN_W8_MARKS 17u
 static int kn_w8_gpu_on;
@@ -10,9 +12,10 @@ static struct { unsigned step,n,invalid; double host_ms,pread_ms; uint64_t bytes
 
 void kn_w8_gpu_begin(void) {
     kn_w8_gpu_on=getenv("DS4_KN_GPU_BLOCKS")!=NULL;
+    if(kn_w8_gpu_on && (mach_timebase_info(&kn_w8_gpu_tb)!=KERN_SUCCESS || !kn_w8_gpu_tb.denom))abort();
 }
 static void kn_w8_gpu_observe(id<MTLCommandBuffer> cb) {
-    if(!kn_w8_gpu_on || !pthread_main_np())return;
+    if(!pthread_main_np() || !kn_w8_gpu_on)return;
     if(cb.status!=MTLCommandBufferStatusCompleted)return;
     const double a=cb.GPUStartTime,z=cb.GPUEndTime;
     if(!(a>0 && z>=a)){kn_w8_gpu_invalid++;return;}
@@ -27,7 +30,7 @@ void kn_w8_gpu_mark(unsigned step) {
     kn_w8_gpu_markers[i].step=step;
     kn_w8_gpu_markers[i].n=kn_w8_gpu_n;
     kn_w8_gpu_markers[i].invalid=kn_w8_gpu_invalid;
-    kn_w8_gpu_markers[i].host_ms=ds4_gpu_now_ms();
+    kn_w8_gpu_markers[i].host_ms=(double)mach_absolute_time()*kn_w8_gpu_tb.numer/kn_w8_gpu_tb.denom/1e6;
     kn_w8_gpu_markers[i].bytes=g_stream_expert_cache_pread_bytes;
     kn_w8_gpu_markers[i].pread_ms=g_stream_expert_cache_pread_ms;
 }
