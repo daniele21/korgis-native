@@ -1,0 +1,26 @@
+# Wave 8 — phase-aware persistent pool and joint CPU/GPU timing
+Date 2026-12-11. Owner Metal research lane, branch experiment/phase-aware-expert-cache. Exploratory KN-19; formal dependency/release gates remain blocked. Frozen Wave 3B bitmap base, exact Wave 7 source identity from completed operator evidence. No production changes.
+
+## Wave 7 accepted observations (not promotion)
+30/30 runs completed; 10/10 16-token canaries bitwise pass, 20 complete 256-token runs. Four workers explicit User Initiated or Utility maintained ~20 tok/s; Background deliberately lowered paired median ratio to 0.84106 (prefill 0.34512) and moved nearly all sampled worker CPU time to Efficiency. Utility paired median 1.00502 decode and 0.98693 prefill from two pairs, insufficient to promote. Recount observer ratio 0.999485; coordinator QoS effects negligible in this cohort. Previous spontaneous ~11 tok/s regime not reproduced. Source SHA256 pins recorded in runner. The external profiler's cleanup windows are not decode evidence.
+
+## 8A: phase pool
+Keep capacity nine in both arms. Compare active limits 4/4 -> 9/4 (isolates prefill), and 9/9 -> 9/4 (isolates decode). All persistent workers explicit User Initiated; coordinator default. Keep original pool synchronization, generation, task queue and completion counters. Set active cap at decode boundary only when pool initialized and quiescent; no reallocation, join or new dependency. Existing condition broadcast still wakes parked workers; count their CPU time via Recount, do not claim zero overhead. Audit requested/actual capacity, initial QoS, admitted multiworker histogram by phase, serial path and temporary fallback count. Reject temporary threads (unregistered QoS), cap violations, unexercised peak in full runs. Short canary need not reach requested peak. Startup and prefill combined in first histogram. Two paired comparisons, 2 pairs each, 8 full runs and 4 canaries. Selected pool comparison may be rerun unsampled with --candidate and --unsampled --pairs 6. Compare p50/worst prefill, decode, TTFT and 256-token end-to-end wall, memory, all pairs. Do not select solely on decode.
+
+## 8B: Utility finalist
+Four physical workers, four active throughout; Utility vs User Initiated, default coordinator, no Recount or GPU observer. Six balanced pairs, 12 full runs plus 2 canaries. Treat Utility as noninferiority candidate, not claimed speedup. Suggested review bounds (not automatic gate): paired median decode ratio >=0.99, prefill ratio >=0.97, no repeatable tail regression or new slow regime, exact parity and memory safety. Retest with Recount if mechanism/energy evidence needed. Energy from Wave 7 is thread-accounted, not total SoC power.
+
+## 8C: joint GPU/CPU timing
+Three paired comparisons, two pairs each, 12 full runs + 6 canaries:
+- Four initiated workers, Recount both arms, GPU observer off/on.
+- Four workers initiated/background, Recount+GPU both arms.
+- Nine workers inherited/explicit initiated, Recount+GPU both arms. Investigate spontaneous regime under original worker count/class without changing pool capacity.
+Collect completed main-thread command-buffer timestamps from existing wait wrapper; bounded storage, no new wait or dispatch. Record Mach-clock boundaries every 16 tokens, cumulative logical pread bytes/time and sample counts. Dump only after timed decode. Compute union of all observed GPU intervals clipped to each block (including boundary spill), validate timestamp alignment >=95% whole-span overlap, check block alignment vs Recount and logical read delta. Timestamp validity separately reported. Missing/invalid counters are not zero busy time. GPU union is not GPU occupancy, frequency, exclusive per-kernel attribution or all queue activity. Outside observed GPU is not proven idle; cumulative pread time may overlap. No powermetrics. Compare observer pair first before interpreting timings. Do not conflate GPU time with CPU time, or assert causal role of frequency without sensor data.
+
+## Common qualification
+Exact 16-token frontier/logit and decode hashes against Wave 3B, full workload/cache counters, source/binary identity, worker QoS audit, normal pressure and swap-growth guard. Host exclusive lock and sequential runs; no global cleanup. Benchmark output includes per-case result.json, recount.json when sampled, gpu-blocks.json when enabled, native/build/probe logs and summary.json. Raw GPU records bounded and held in native.log. Parser self-tests included; native build and physical measurements pending. Native private Recount ABI only in diagnostic bench; no runtime product requirement.
+
+## Next decision
+Select prefill/decode caps and QoS separately, then qualify combined policy with same workload. Inspect expert loading path only after identifying remaining host bottleneck: count pread calls/size, short reads, EINTR, page-cache vs physical IO, and evaluate coalescing without changing staging ownership. Do not integrate adaptive MoE Down until native Wave 6 qualification evidence exists. No feedback loop or new default based on unqualified measurements. No main merge.
+
+Implementation: fc6a20d, f41e9a1, d65a6b4, f731894 (GPU include initial 0d9e0f0 / clock correction 9e2a03f). Source anchors inspected, Wave 7 archive summary verified. Physical compile/self-tests not executed in chat.
