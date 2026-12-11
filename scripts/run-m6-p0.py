@@ -135,12 +135,12 @@ def check_reads(result,target):
     raw=result["plans"][-1]
     if raw["cache_experts"]!=slots(target):raise RuntimeError("requested capacity capped")
 
-def normalize(result,reference=False):
+def normalize(result,n,reference=False):
     m=result["metrics"] if reference else result["native"]
     return {"prefill_tps":m["prefill_tps"],"decode_tps":m["gen_tps"],
             "first_step_ms":m["gen_first_ms"],"steady_tps":m["gen_steady_tps"],
             "estimated_first_token_ms":512000/m["prefill_tps"]+m["gen_first_ms"],
-            "estimated_inference_ms":512000/m["prefill_tps"]+256000/m["gen_tps"]}
+            "estimated_inference_ms":512000/m["prefill_tps"]+1000*n/m["gen_tps"]}
 
 def aggregate(runs):
     rr=[x for x in runs if not x["diagnostic"]]
@@ -164,9 +164,12 @@ def aggregate(runs):
     return result
 
 def self_test():
-    assert [slots(x) for x in (1,2,4,6,8,12)]==[94,701,1915,3128,4341,6768]
+    assert [slots(x) for x in (1,2,4,6,8,12)]==[94,701,1915,3128,4342,6769]
     v.self_test()
     assert aggregate([])=={}
+    m={"prefill_tps":256.0,"gen_tps":20.0,"gen_first_ms":50.0,"gen_steady_tps":20.0}
+    assert normalize({"native":m},256)["estimated_inference_ms"]==14800
+    assert normalize({"metrics":m},16,True)["estimated_inference_ms"]==2800
     print("KN_P0_SELFTEST=PASS (parser only)")
 
 def main():
@@ -175,11 +178,15 @@ def main():
     a.add_argument("--previous",type=Path);a.add_argument("--out",type=Path)
     a.add_argument("--microbench",type=Path);a.add_argument("--target",type=int,choices=(4,6,8,12),default=4)
     a.add_argument("--pairs",type=int,choices=(2,4,6,8),default=6)
+    a.add_argument("--candidate",choices=("static","adaptive"),help="select one MoE Down variant")
+    a.add_argument("--prior-cache",type=Path,help="completed immediately smaller cache campaign, required above 4 GiB")
     a.add_argument("--unsampled",action="store_true");a.add_argument("--quiet-host",action="store_true")
     args=a.parse_args()
     if args.self_test:return self_test()
     if not(args.mode and args.previous and args.out and args.quiet_host):a.error("mode, previous, out, quiet-host required")
     if args.mode=="down" and not args.microbench:a.error("down requires qualified MoE microbench directory")
+    if args.candidate and args.mode!="down":a.error("candidate only applies to down")
+    if args.mode=="cache" and args.target>4 and not args.prior_cache:a.error("larger cache requires previous completed smaller cache campaign")
     if (platform.system(),platform.machine())!=("Darwin","arm64") or subprocess.check_output(["sysctl","-n","hw.model"],text=True).strip()!="Mac18,5":
         a.error("Mac18,5 required")
     bitmap,model,ref=screen.identity(args.previous.resolve())
@@ -187,7 +194,7 @@ def main():
     env=fixed(sample);mode=args.mode
     if mode=="baseline":cases={"reference-vs-consolidated":({},env)}
     elif mode=="cache":cases={f"cache-{args.target}-vs-2":(env,env)}
-    elif mode=="down":cases={k:(env,{**env,p.DOWN:k}) for k in ("static","adaptive")}
+    elif mode=="down":cases={k:(env,{**env,p.DOWN:k}) for k in ("static","adaptive") if not args.candidate or k==args.candidate}
     else:cases={"gdn-pair":(env,{**env,GDN:"1"})}
     out=args.out.resolve()
     with (Path.home()/".korgis-native-baseline.lock").open("a") as lock:
@@ -210,6 +217,12 @@ def main():
         save()
         try:
             self_test();initial=baseline.host();baseline.guard(initial)
+            if mode=="cache" and args.target>4:
+                previous=json.loads((args.prior_cache.resolve()/"summary.json").read_text())
+                smaller={6:4,8:6,12:8}[args.target]
+                if previous.get("status")!="measurements_complete_review_required" or previous.get("parity")!="bitwise_pass" or previous.get("mode")!="cache" or previous.get("target_gib")!=smaller or previous.get("previous")!=str(args.previous.resolve()):
+                    raise RuntimeError("immediately smaller cache campaign not qualified")
+                report["prior_cache"]=str(args.prior_cache.resolve())
             if sample:r.native_probe(out)
             if mode=="down":report["isolated_moe_gate"]=p.qualify_moe(args.microbench.resolve())
             if mode=="baseline":reference,report["reference_build"]=build_reference(out/"reference-build")
@@ -233,6 +246,7 @@ def main():
                     if result["cache_plans"][-1]["cache_experts"]!=701 or "could not mlock all buffers" in raw:
                         raise RuntimeError("reference capacity mismatch or mlock")
                     if canary:parity(result,ref,True)
+                    result["reference_note"]="frozen unmodified source; cache phase counters and regime unavailable"
                 else:
                     old_arm=phase.ARMS["D"];phase.ARMS["D"]=(target,1)
                     try:result=phase.run_case(directory,source,model,"D",n,canary,initial,extra_env=extra)
@@ -242,6 +256,8 @@ def main():
                     result["index_audit"]=b.parse_index(raw,result)
                     if canary:
                         phase.check_budget(result,94,slots(target));parity(result,ref)
+                        if target==2 and result["decode_delta"]!=ref["decode_delta"]:
+                            raise RuntimeError("2 GiB canary workload changed")
                     else:
                         check_reads(result,target)
                         sig=result["decode_delta"]
@@ -264,7 +280,7 @@ def main():
                         if calls!=[str(30*n if GDN in extra else 0)]:raise RuntimeError("GDN paired projection coverage mismatch")
                         result["gdn_pair_calls"]=int(calls[0])
                 result.update(name=label,candidate=name,pair=pair,arm_name="candidate" if arm=="B" else "control",
-                              target_gib=target,common=normalize(result,is_ref))
+                              target_gib=target,common=normalize(result,n,is_ref))
                 report["runs"].append(result);baseline.write_json(directory/"result.json",result);save()
                 time.sleep(2);baseline.guard(initial)
             report["status"]="canary";save()
