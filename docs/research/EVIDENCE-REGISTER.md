@@ -23,5 +23,8 @@ Cache D standard 256-token decode 61903 hits, 20017 misses, 19410 evictions, 354
 ## P0 physical campaigns
 [Physical P0 results and provenance](2026-12-11-p0-physical-results.md): all seven campaigns completed; 16 bitwise canaries and 68 full runs. Consolidated candidate +2.325% median paired decode vs frozen DS4, 0/6 slow vs 2/6; capacity 8/12 GiB identical logical reads and evictions, no throughput gain. Native Down and GDN fusion small gains, defer promotion. See linked table for exact paired outcomes and cache counters.
 
+## P0-5 physical profiling
+[Results and P0-6A protocol](P0-6A-GEMV-ROOFLINE.md): 4/4 bitwise canaries, 8/8 full benchmarks. 793520 encoder records in four profiled full runs. 2 GiB paired observer ratio .46656 (slow regime), 8 GiB .99849; two fast 8 GiB profiles raw durations ~38.73 ms/token, Multi GEMV ~26.18 ms (67.6%). Diagnostic encoder timing not native per-kernel or physical utilization.
+
 ## Decision backlog
-[P0-5 operator profiling](P0-5-OPERATOR-PROFILE.md) implemented, awaiting physical qualification; synchronization audit, hotspot-guided graph fusion, cache lifecycle and long decode remain open. P1 loader and process policy, output projection; P2 quantization/MTP with separate quality gates. See [P0 plan](P0-QUALIFICATION.md).
+P0-6A real-weight GEMV/reference-read comparison implemented, awaiting physical qualification; output head specialization, synchronization audit, hotspot-guided projection kernels, cache lifecycle and long decode remain open. P1 loader and process policy, output projection; P2 quantization/MTP with separate quality gates. See [P0 plan](P0-QUALIFICATION.md).
