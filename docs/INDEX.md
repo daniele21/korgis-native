@@ -1,0 +1,26 @@
+# Documentation index
+
+Updated 2026-12-11. This index is the entry point; the technical roadmap and execution board remain canonical for scope and formal gates.
+
+| Document | Purpose |
+|---|---|
+| [Current status](STATUS.md) | Objective, actual performance, qualification and limitations |
+| [Evidence register](research/EVIDENCE-REGISTER.md) | Findings by subsystem, measured outcomes, negative results, provenance |
+| [P0 campaign](research/P0-QUALIFICATION.md) | Next experiments, reproducible commands, decision gates |
+| [Technical roadmap](ROADMAP.md) | Scope, architecture, release criteria |
+| [Execution board](EXECUTION.md) | Formal dependency and gate status; active exploratory lanes |
+| [Benchmark protocol](BENCHMARK-PROTOCOL.md) | Measurement and parity methodology |
+| [Runner design](RUNNER-DESIGN.md) | Exclusive physical execution |
+| [Dependency audit](audit/DS4-DEPENDENCIES.md) | Source boundaries |
+| [Historical execution checkpoints](research/EXECUTION-HISTORY.md) | Preserved chronological checkpoint log |
+
+## Research by topic
+- [Graph and hardware evidence, Wave 4](research/2026-12-10-wave4bc-graph-resource-evidence.md)
+- [Resource profiling, hardware/graph design](research/2026-12-10-hardware-aware-graph-profiler.md)
+- [Regime, HC and MoE experiments, Wave 5](research/2026-12-10-wave5d-regime-hc-moe.md)
+- [Kernel and worker policy screening, Wave 6](research/2026-12-10-wave6-m6-policy-qualification.md)
+- [Recount and scheduling, Wave 7](research/2026-12-11-wave7-recount-scheduling.md)
+- [Phase pool and GPU correlation, Wave 8](research/2026-12-11-wave8-phase-pool-gpu.md)
+- [Causality and recovery, Wave 9](research/2026-12-11-wave9-regime-recovery.md)
+
+For each new experiment record its source/binary identity, configuration, workload, parity, raw evidence location, paired outcome and review decision. Keep private raw logs out of Git. Do not equate protocol implementation, canary parity, microbenchmark gains, whole-model gains, or release acceptance.
