@@ -1,8 +1,8 @@
 # Technical roadmap
 
-Status: accepted direction / implementation not started  
-Last updated: 2026-12-09  
-Scope: low-level, independently runnable Metal-first LLM inference engine. See [execution board](EXECUTION.md) for task status and dependencies.
+Status: accepted technical direction / exploratory physical implementation in progress; formal qualification open  
+Last updated: 2026-12-11  
+Scope: low-level, independently runnable Metal-first LLM inference engine. See [execution board](EXECUTION.md) for task status and dependencies. See [current project status](STATUS.md), [indexed research evidence](research/EVIDENCE-REGISTER.md), and [active P0 protocol](research/P0-QUALIFICATION.md) for experimental results and decisions. The milestone gates below remain unchanged.
 
 ## 1. Product and research boundary
 
@@ -59,4 +59,4 @@ After standalone native qualification, expose stable loopback OpenAI-compatible 
 
 ## 7. Release and research discipline
 
-M0–M3 are parity-first; no performance rewrite hidden inside refactor. M4 is evidence-first optimization, M5 second-model generalization, M6 integration/release. Tag immutable reference and accepted candidates; no force-moving release refs. Maintain an upstream comparison path. Never advertise unsupported models or hardware. Project status remains planning until artifacts and physical qualification exist. See [execution board](EXECUTION.md) for the DAG, parallel lanes and gates.
+M0–M3 are parity-first; no performance rewrite hidden inside refactor. M4 is evidence-first optimization, M5 second-model generalization, M6 integration/release. Tag immutable reference and accepted candidates; no force-moving release refs. Maintain an upstream comparison path. Never advertise unsupported models or hardware. Exploratory artifacts and physical measurements exist; formal release qualification remains open. See [execution board](EXECUTION.md) for the DAG, parallel lanes and gates.
