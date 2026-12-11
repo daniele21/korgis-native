@@ -56,14 +56,17 @@ static qos_class_t kn_r_class(const char *s) {
     if(!strcmp(s,"background"))return QOS_CLASS_BACKGROUND;
     kn_r_die("invalid QoS");return QOS_CLASS_UNSPECIFIED;
 }
-static void kn_r_init(void) {
+static void kn_r_decode_begin(void) {
+    // Change the coordinator only after prefill and worker creation.
     const char *q=getenv("DS4_KN_COORD_QOS");
     if(q && pthread_set_qos_class_self_np(kn_r_class(q),0)!=0)kn_r_die("coordinator QoS");
     qos_class_t cls=QOS_CLASS_UNSPECIFIED;int rel=0;
     if(pthread_get_qos_class_np(pthread_self(),&cls,&rel)!=0)kn_r_die("coordinator class");
-    atomic_store(&kn_r_ids[0],kn_r_tid());
     fprintf(stderr,"kn-coordinator tid=%llu qos=%u relative=%d\n",
             (unsigned long long)atomic_load(&kn_r_ids[0]),(unsigned)cls,rel);
+}
+static void kn_r_init(void) {
+    atomic_store(&kn_r_ids[0],kn_r_tid());
     const char *count=getenv("DS4_METAL_STREAMING_EXPERT_PREAD_THREADS");
     kn_r_workers=count?(unsigned)atoi(count):9;
     if(kn_r_workers<2 || kn_r_workers>KN_R_WORKERS)kn_r_die("worker count outside experiment");
