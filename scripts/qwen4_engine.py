@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILE_PATH = ROOT / "profiles/qwen4/m6-32gb-static2.json"
 SOURCE_MANIFEST = "profiles/qwen4/native-source.json"
 SOURCE_FILES = ("ds4.c", "ds4.h", "ds4_gpu.h", "ds4_metal.m", "ds4_bench.c")
-AUDIT_FILES = SOURCE_FILES + ("ds4_server.c", "ds4_cli.c", "metal/qwen4.metal", "Makefile")
+AUDIT_FILES = SOURCE_FILES + ("ds4_server.c", "ds4_cli.c", "metal/qwen4.metal", "Makefile", "kn_qwen4_cache_policy.h")
 TARGETS = ("ds4", "ds4-server", "ds4-bench")
 BRANCH = "integration/qwen4-engine-v0.1"
 PROFILE = json.loads(PROFILE_PATH.read_text())
@@ -111,10 +111,43 @@ def profile_flags(model):
             "--ssd-streaming-cache-experts", str(c["target_gib"]) + "GB",
             "--prefill-chunk", str(c["prefill_chunk"])]
 
-def profile_env():
+def profile_env(cache_policy="static"):
+    if cache_policy not in PROFILE["cache"]["policies"]:
+        raise ValueError("unknown cache policy")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("DS4_", "KN_PHASE_"))}
-    env.update({THREADS:str(PROFILE["workers"]["count"]), QOS:PROFILE["workers"]["qos"]})
+    env.update({THREADS:str(PROFILE["workers"]["count"]), QOS:PROFILE["workers"]["qos"],
+                "DS4_KN_QWEN4_CACHE_POLICY":cache_policy})
     return env
+
+def audit_cache_policy(raw, policy, *, require_growth=False, allow_empty=False):
+    rows = []
+    for line in raw.splitlines():
+        if line.startswith("kn-phase-cache "):
+            fields = dict(x.split("=", 1) for x in line.split()[1:])
+            rows.append({k: fields[k] if k == "phase" else int(fields[k])
+                         for k in ("phase","low","high","effective","resident","slots")})
+    if "kn-cache-policy: transition rejected" in raw:
+        raise RuntimeError("native cache transition rejected")
+    if policy == "static":
+        if rows:
+            raise RuntimeError("unexpected transition in static arm")
+        return {"policy":policy,"transitions":[]}
+    phases = [r["phase"] for r in rows]
+    valid = [["initial","grow"]] if require_growth else [["initial"],["initial","grow"]]
+    if allow_empty and not require_growth:
+        valid.append([])
+    if policy != "cold-grow" or phases not in valid:
+        raise RuntimeError("unexpected cache transition sequence: "+str(phases))
+    low, high = PROFILE["cache"]["cold_experts"], PROFILE["cache"]["effective_experts"]
+    for row in rows:
+        initial = row["phase"] == "initial"
+        if row["low"] != low or row["high"] != high or row["effective"] != (low if initial else high):
+            raise RuntimeError("cache capacity mismatch")
+        if initial and (row["resident"] or row["slots"]):
+            raise RuntimeError("cold transition after cache population")
+        if not initial and not 0 <= row["resident"] <= row["slots"] <= low:
+            raise RuntimeError("unexpected low cache residency at growth")
+    return {"policy":policy,"transitions":rows,"growth_observed":phases==["initial","grow"]}
 
 def busy():
     for name in ("ds4", "ds4-server", "ds4-bench", "ds4-eval", "llama-server", "llama-cli", "powermetrics"):
@@ -169,7 +202,7 @@ def verify_build(out):
         data["profile_id"] != PROFILE["id"] or data["profile_sha256"] != digest(PROFILE_PATH)):
         raise RuntimeError("build/profile identity mismatch")
     source = out / "source"
-    if data["source"] != source_manifest(source) or data["binaries"] != hashes(source, TARGETS):
+    if data["source"] != source_manifest(ROOT) or data["source"] != source_manifest(source) or data["binaries"] != hashes(source, TARGETS):
         raise RuntimeError("build source/binary identity mismatch")
     return source, data
 
@@ -194,6 +227,7 @@ def run_native(args):
     if not args.quiet_host or not 1 <= args.max_seconds <= 43200:
         raise RuntimeError("confirm quiet host and bounded runtime")
     source, data = verify_build(args.build_dir)
+    cache_policy = getattr(args, "cache_policy", "static")
     target = "ds4" if args.kind == "cli" else "ds4-bench"
     cmd = [str(source / target), *run_flags(args.kind, model, prompt, args.ctx, args.tokens, args.frontier)]
     if args.kind == "bench":
@@ -209,11 +243,11 @@ def run_native(args):
         out.mkdir(parents=True, exist_ok=False)
         report = {"profile_id":PROFILE["id"], "build":data, "kind":args.kind,
                   "context":args.ctx,"tokens":args.tokens,"frontier":args.frontier if args.kind=="bench" else None,
-                  "status":"running", "initial_host":initial,"memory_policy":"strict"}
+                  "status":"running", "initial_host":initial,"memory_policy":"strict","cache_policy":cache_policy}
         proc = None
         try:
             with (out / "native.log").open("w") as log:
-                proc = subprocess.Popen(cmd, cwd=source, env=profile_env(), stdout=log,
+                proc = subprocess.Popen(cmd, cwd=source, env=profile_env(cache_policy), stdout=log,
                                         stderr=subprocess.STDOUT, start_new_session=True)
                 start = time.monotonic()
                 while proc.poll() is None:
@@ -230,6 +264,7 @@ def run_native(args):
                 raise RuntimeError("effective cache mismatch")
             if any(msg in raw for msg in ("could not mlock all buffers","pread pool thread creation failed","pread thread creation failed")):
                 raise RuntimeError("native allocation/worker fallback")
+            report["cache_policy_audit"] = audit_cache_policy(raw,cache_policy,require_growth=args.kind=="bench" and cache_policy=="cold-grow")
             report.update(status="complete_review_required", effective_cache=plans[-1])
         except BaseException as exc:
             report.update(status="stopped_error", error=str(exc))
@@ -243,6 +278,17 @@ def run_native(args):
 
 def self_test():
     assert PROFILE["cache"]["mode"] == "static"
+    assert PROFILE["cache"]["default_policy"] == "static"
+    assert profile_env("cold-grow")["DS4_KN_QWEN4_CACHE_POLICY"] == "cold-grow"
+    assert profile_env()["DS4_KN_QWEN4_CACHE_POLICY"] == "static"
+    init = "kn-phase-cache phase=initial low=94 high=701 effective=94 resident=0 slots=0 resize_ms=0.1\n"
+    grow = "kn-phase-cache phase=grow low=94 high=701 effective=701 resident=94 slots=94 resize_ms=0.1\n"
+    assert audit_cache_policy(init+grow,"cold-grow",require_growth=True)["growth_observed"]
+    assert not audit_cache_policy(init,"cold-grow")["growth_observed"]
+    for raw, policy in ((init,"static"), (grow,"cold-grow"), (init+grow+init,"cold-grow")):
+        try: audit_cache_policy(raw,policy)
+        except RuntimeError: pass
+        else: raise AssertionError("invalid transition accepted")
     assert PROFILE["workers"] == {"count":4,"qos":"utility"}
     assert PROFILE["cache"]["effective_experts"] == ((2 << 30) - 905969664) // 1769472
     assert profile_flags("fixture.gguf") == ["--metal","-m","fixture.gguf","--ssd-streaming",
@@ -279,6 +325,7 @@ if __name__ == "__main__":
     r.add_argument("--tokens", type=int, default=64)
     r.add_argument("--frontier", type=int, default=512)
     r.add_argument("--max-seconds", type=int, default=600)
+    r.add_argument("--cache-policy", choices=PROFILE["cache"]["policies"], default="static")
     r.add_argument("--quiet-host", action="store_true")
     args = parser.parse_args()
     if args.action == "prepare":

@@ -100,6 +100,7 @@ def main():
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--ctx", type=int, choices=PROFILE["context"]["allowed"], default=PROFILE["context"]["default"])
     parser.add_argument("--port", type=int, default=8081)
+    parser.add_argument("--cache-policy", choices=PROFILE["cache"]["policies"], default="static")
     parser.add_argument("--quiet-host", action="store_true")
     parser.add_argument("--force", action="store_true",
                         help="Research only: continue on pressure warning or swap growth; critical pressure still stops")
@@ -126,7 +127,7 @@ def main():
         observe_memory(initial, samples, force=args.force)
         out.mkdir(parents=True, exist_ok=False)
         report = {
-            "status": "preflight", "profile": PROFILE["id"],
+            "status": "preflight", "profile": PROFILE["id"], "cache_policy":args.cache_policy,
             "memory_policy": "warning_override" if args.force else "strict",
             "initial_host": initial,
             "source_revision": build_data["revision"],
@@ -136,7 +137,7 @@ def main():
             "prefill_chunk": PROFILE["cache"]["prefill_chunk"], "mtp": PROFILE["mtp"], "session_count": PROFILE["session_count"],
             "host_model": "Mac18,5", "host_ram_bytes": int(base.command("sysctl", "-n", "hw.memsize")),
             "launcher_revision": base.command("git", "-C", str(ROOT), "rev-parse", "HEAD"),
-            "limitations": ["static cache, not phase D", "HTTP integration qualification pending",
+            "limitations": ["engine-lifetime cold grow only when opted in; no populated shrink", "HTTP integration qualification pending",
                             "repository-local cooperative lock; operator confirms host exclusivity"],
         }
         if args.force:
@@ -155,7 +156,7 @@ def main():
             report["binary_sha256"] = base.digest(binary)
             report["source_sha256"] = {name: base.digest(source / name) for name in
                                        ("ds4.c", "ds4_metal.m", "ds4_server.c", "metal/qwen4.metal")}
-            env = engine.profile_env()
+            env = engine.profile_env(args.cache_policy)
             report["worker_config"] = {k: env[k] for k in (engine.THREADS, engine.QOS)}
             help_text = subprocess.run([str(binary), "--help"], cwd=source, env=env,
                                        capture_output=True, text=True, timeout=30)
@@ -191,7 +192,8 @@ def main():
                 raw = (out / "server.log").read_text(errors="replace")
                 plans = base.parse_cache_plans(raw)
                 if not plans or plans[-1]["cache_experts"] != PROFILE["cache"]["effective_experts"]:
-                    raise RuntimeError("effective static 2 GiB expert capacity not confirmed")
+                    raise RuntimeError("admitted 2 GiB expert capacity not confirmed")
+                report["cache_policy_audit"] = engine.audit_cache_policy(raw,args.cache_policy,allow_empty=True)
                 report.update(status="running", pid=proc.pid, aliases=sorted(ids), effective_cache=plans[-1])
                 save()
                 print(f"KN_HTTP_READY=http://127.0.0.1:{args.port}/v1", flush=True)
@@ -203,7 +205,7 @@ def main():
                         observed.seek(max(0, observed.tell() - 65536))
                         tail = observed.read().decode(errors="replace")
                     if ("could not mlock all buffers" in tail or "pread pool thread creation failed" in tail
-                            or "pread thread creation failed" in tail):
+                            or "pread thread creation failed" in tail or "kn-cache-policy: transition rejected" in tail):
                         raise RuntimeError("native memory or worker fallback")
                     time.sleep(1)
                 if proc.poll() is not None:
@@ -222,6 +224,10 @@ def main():
                 report["worker_audit"] = worker_audit(raw)
             except RuntimeError as exc:
                 report["worker_audit"] = {"status": "unconfirmed", "reason": str(exc)}
+            try:
+                report["cache_policy_audit"] = engine.audit_cache_policy(raw,args.cache_policy,allow_empty=True)
+            except (RuntimeError, ValueError, KeyError) as exc:
+                report.update(status="stopped_error", cache_policy_audit={"status":"failed","reason":str(exc)})
             base.write_json(out / "host-samples.json", samples)
             save()
 

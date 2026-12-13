@@ -16,7 +16,14 @@
     "mode": "static",
     "target_gib": 2,
     "effective_experts": 701,
-    "prefill_chunk": 128
+    "prefill_chunk": 128,
+    "policies": [
+      "static",
+      "cold-grow"
+    ],
+    "cold_gib": 1,
+    "cold_experts": 94,
+    "default_policy": "static"
   },
   "workers": {
     "count": 4,
