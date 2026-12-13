@@ -1,5 +1,7 @@
 # Korgis Native
 
+<p align="center"><img src="brand/logo.svg" alt="Korgis Native Silicon Core" width="160" height="160"></p>
+
 **Local inference. Built for Apple Silicon.**
 
 A planned low-level, Metal-first inference engine for selected local AI models, derived from [DwarfStar (DS4)](https://github.com/antirez/ds4). The first target is Qwen4-35B-A3B on a 32 GiB Apple Silicon Mac, using the existing Antirez routed Q4_K/BF16 GGUF.
@@ -11,6 +13,8 @@ A planned low-level, Metal-first inference engine for selected local AI models, 
 Own the native execution path: model graphs, Metal kernels, tensor residency, SSD-backed weights, caching, scheduling and measurable efficiency. Prefer a small set of deliberately selected models to universal GGUF compatibility. Korgis Native must run independently of [Korgis](https://github.com/daniele21/korgis), which remains the control plane. Reuse upstream code before optimizing; preserve correctness and establish measured improvements before claiming them.
 
 ## Start here
+
+- [Brand kit](brand/README.md) — identity, assets and usage
 
 - [Documentation index](docs/INDEX.md) — start here
 - [Current project status](docs/STATUS.md)
