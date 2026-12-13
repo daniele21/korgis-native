@@ -47,6 +47,7 @@
 #include <unistd.h>
 
 #include "ds4.h"
+#include "kn_qwen4_cache_policy.h"
 #include "ds4_tool_text.h"
 #include "ds4_distributed.h"
 #include "ds4_image.h"
@@ -44933,7 +44934,11 @@ struct ds4_engine {
     int            placement_session_count_hint;
     uint32_t       glm_session_count;
     uint64_t       glm_session_graph_bytes;
+    kn_qwen4_cache_state kn_cache_policy;
 };
+
+static bool kn_qwen4_cache_begin_engine(ds4_engine *e);
+static bool kn_qwen4_cache_decoded_engine(ds4_engine *e);
 
 static DS4_MAYBE_UNUSED uint64_t ds4_engine_glm_graph_budget(
         const ds4_engine *e, uint64_t next_graph_bytes) {
@@ -62412,6 +62417,7 @@ static bool qwen4_graph_mtp_step(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
 }
 
 static int generate_qwen4_metal_argmax(
+        ds4_engine        * engine,
         const ds4_model   * model,
         const ds4_vocab   * vocab,
         const ds4_weights * weights,
@@ -62446,6 +62452,11 @@ static int generate_qwen4_metal_argmax(
         return 1;
     }
     qwen4_graph_reset(g);
+    if (!kn_qwen4_cache_begin_engine(engine)) {
+        qwen4_graph_free(g);
+        free(g);
+        return 1;
+    }
     float *logits = xmalloc((size_t)DS4_N_VOCAB * sizeof(logits[0]));
     const double t_prefill0 = now_sec();
     bool ok = true;
@@ -62473,7 +62484,8 @@ static int generate_qwen4_metal_argmax(
         if (emit) emit(emit_ud, token);
         n_generated++;
         if (i == n_predict - 1 || g->pos + 1u >= g->ctx_cap) break;
-        if (!qwen4_graph_forward_token(g, model, weights, token, logits)) {
+        if (!qwen4_graph_forward_token(g, model, weights, token, logits) ||
+            !kn_qwen4_cache_decoded_engine(engine)) {
             fprintf(stderr, "ds4: Qwen3.8 decode failed at position %u\n", g->pos);
             free(logits);
             qwen4_graph_free(g);
@@ -62502,6 +62514,7 @@ static int generate_qwen4_metal_argmax(
  * pipeline: graph prefill followed by graph decode steps.  Streaming PRO may
  * use decode-style prefill for short prompts. */
 static int generate_metal_graph_raw_swa(
+        ds4_engine        * engine,
         const ds4_model   * model,
         const ds4_vocab   * vocab,
         const ds4_weights * weights,
@@ -62532,7 +62545,7 @@ static int generate_metal_graph_raw_swa(
     }
 #ifdef DS4_HAS_QWEN4_GPU
     if (ds4_model_is_qwen4()) {
-        return generate_qwen4_metal_argmax(model, vocab, weights, prompt, n_predict, ctx_size, ssd_streaming,
+        return generate_qwen4_metal_argmax(engine, model, vocab, weights, prompt, n_predict, ctx_size, ssd_streaming,
                                            prefill_chunk,
                                            directional_steering_file,
                                            directional_steering_attn, directional_steering_ffn,
@@ -67925,7 +67938,8 @@ static bool ds4_session_greedy_splitkv_replay_exact(
 
 int ds4_session_eval_argmax(ds4_session *s, int token, char *err, size_t errlen) {
     if (!s) return -1;
-    if (ds4_session_is_cpu(s) || ds4_session_is_glm(s) || ds4_session_is_ds41(s)) {
+    if (ds4_session_is_cpu(s) || ds4_session_is_glm(s) || ds4_session_is_ds41(s) ||
+        (s->engine->kn_cache_policy != KN_QWEN4_CACHE_OFF && ds4_session_is_qwen4(s))) {
         if (ds4_session_eval(s, token, err, errlen) != 0) return -1;
         return ds4_session_argmax(s);
     }
@@ -68468,6 +68482,11 @@ int ds4_engine_generate_argmax(
 #ifdef DS4_HAS_QWEN4_METAL
         uint64_t qwen4_reserved = 0;
         if (ds4_model_is_qwen4() && e->ssd_streaming) {
+            if (e->kn_cache_policy != KN_QWEN4_CACHE_OFF &&
+                (e->qwen4_session_bytes || e->kn_cache_policy == KN_QWEN4_CACHE_FAILED)) {
+                fprintf(stderr, "kn-cache-policy: direct generation requires an idle healthy engine\n");
+                return 1;
+            }
             if (ctx_size <= 0) return 1;
             const uint32_t cap = qwen4_prefill_chunk_resolve((uint32_t)ctx_size, e->prefill_chunk);
             const ds4_context_memory memory = ds4_context_memory_estimate_with_prefill_mode(
@@ -68480,7 +68499,7 @@ int ds4_engine_generate_argmax(
             e->qwen4_session_bytes += qwen4_reserved;
         }
 #endif
-        const int result = generate_metal_graph_raw_swa(model, vocab, weights, prompt,
+        const int result = generate_metal_graph_raw_swa(e, model, vocab, weights, prompt,
                                             n_predict, ctx_size, e->quality,
                                             e->ssd_streaming,
                                             e->ssd_streaming_cold,
@@ -75607,6 +75626,28 @@ static int ds4_engine_open_internal(ds4_engine **out,
     if (!opt->inspect_only) {
         ds4_engine_print_startup_memory(e, opt->context_size);
     }
+    const char *kn_policy = getenv("DS4_KN_QWEN4_CACHE_POLICY");
+    if (kn_policy && strcmp(kn_policy, "static") != 0) {
+        bool admitted = false;
+#ifdef DS4_HAS_QWEN4_METAL
+        admitted = strcmp(kn_policy, "cold-grow") == 0 && ds4_model_is_qwen4() &&
+            e->backend == DS4_BACKEND_METAL && e->metal_ready && e->ssd_streaming &&
+            !e->ssd_streaming_preload_experts && e->ssd_streaming_cache_experts == 701u &&
+            e->ssd_streaming_prefill_headroom_bytes == UINT64_C(905969664) &&
+            !opt->inspect_only && !e->glm_mtp && !e->mtp_ready && !e->dspark &&
+            (!opt->mtp_path || !opt->mtp_path[0]) && !e->vision_ready &&
+            (!opt->vision_path || !opt->vision_path[0]) && !e->multi_tier && !e->tp.active &&
+            e->distributed.role == DS4_DISTRIBUTED_NONE && e->placement_session_count_hint <= 1;
+#endif
+        if (!admitted) {
+            fprintf(stderr, "kn-cache-policy: unsupported cold-grow configuration or unknown policy\n");
+            ds4_engine_close(e);
+            *out = NULL;
+            return 1;
+        }
+        e->kn_cache_policy = KN_QWEN4_CACHE_PENDING;
+        fprintf(stderr, "kn-cache-policy mode=cold-grow lifetime=engine admitted=701\n");
+    }
     *out = e;
     return 0;
 }
@@ -75643,7 +75684,7 @@ uint32_t ds4_engine_prefill_chunk(ds4_engine *e) {
 
 /* Single-session benchmark only: admission remains at the decode ceiling.
  * Prefill target includes the same staging reservation as a static run. */
-int ds4_engine_bench_cache_phase(ds4_engine *e, uint64_t prefill_target, bool initial) {
+static int kn_qwen4_cache_resize(ds4_engine *e, uint64_t prefill_target, bool initial) {
 #ifdef DS4_HAS_QWEN4_METAL
     uint64_t expert = 0;
     if (!e || !ds4_model_is_qwen4() || e->backend != DS4_BACKEND_METAL ||
@@ -75658,6 +75699,28 @@ int ds4_engine_bench_cache_phase(ds4_engine *e, uint64_t prefill_target, bool in
     (void)e; (void)prefill_target; (void)initial;
     return 1;
 #endif
+}
+
+/* Manual benchmark phase control is incompatible with automatic engine policy. */
+int ds4_engine_bench_cache_phase(ds4_engine *e, uint64_t prefill_target, bool initial) {
+    if (!e || e->kn_cache_policy != KN_QWEN4_CACHE_OFF) return 1;
+    return kn_qwen4_cache_resize(e, prefill_target, initial);
+}
+
+static bool kn_qwen4_resize_callback(void *owner, bool initial) {
+    ds4_engine *e = owner;
+    const bool ok = kn_qwen4_cache_resize(e, UINT64_C(1) << 30, initial) == 0;
+    if (!ok) fprintf(stderr, "kn-cache-policy: transition rejected phase=%s\n",
+                     initial ? "initial" : "grow");
+    return ok;
+}
+
+static DS4_MAYBE_UNUSED bool kn_qwen4_cache_begin_engine(ds4_engine *e) {
+    return kn_qwen4_cache_begin(&e->kn_cache_policy, kn_qwen4_resize_callback, e);
+}
+
+static DS4_MAYBE_UNUSED bool kn_qwen4_cache_decoded_engine(ds4_engine *e) {
+    return kn_qwen4_cache_decoded(&e->kn_cache_policy, kn_qwen4_resize_callback, e);
 }
 
 void ds4_engine_bench_cache_stats(ds4_engine *e, const char *phase) {
@@ -76792,6 +76855,12 @@ static int ds4_session_tp_register(ds4_session *s) {
 
 int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
     if (!out || !e || ctx_size <= 0) return 1;
+    if (e->kn_cache_policy != KN_QWEN4_CACHE_OFF &&
+        (e->qwen4_session_bytes || e->kn_cache_policy == KN_QWEN4_CACHE_FAILED)) {
+        fprintf(stderr, "kn-cache-policy: requires one live session and healthy engine\n");
+        *out = NULL;
+        return 1;
+    }
     if (e->backend == DS4_BACKEND_CPU) {
         if (DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_GLM_DSA) {
             fprintf(stderr, "ds4: GLM sessions currently require a graph backend\n");
@@ -76962,7 +77031,7 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
         s->prefill_cap = (uint32_t)ctx_size;
         s->logits = xmalloc((size_t)DS4_N_VOCAB * sizeof(s->logits[0]));
         s->sample_probs = xmalloc((size_t)DS4_N_VOCAB * sizeof(s->sample_probs[0]));
-        if (!ds4_session_tp_register(s)) {
+        if (!ds4_session_tp_register(s) || !kn_qwen4_cache_begin_engine(e)) {
             ds4_session_free(s);
             return 1;
         }
@@ -79399,6 +79468,10 @@ static int ds4_session_sync_internal(ds4_session *s, const ds4_tokens *prompt, c
 #ifdef DS4_HAS_QWEN4_GPU
     if (ds4_session_is_qwen4(s)) {
         ds4_engine *e = s->engine;
+        if (!kn_qwen4_cache_begin_engine(e)) {
+            snprintf(err, errlen, "kn-cache-policy: prefill blocked by rejected transition");
+            return 1;
+        }
         const int prepare_mtp = qwen4_mtp_prefill_resolve(s->qwen4_graph.mtp_R != NULL,
             s->qwen4_graph.ssd_streaming, getenv("DS4_QWEN4_MTP_PREFILL"));
         if (prepare_mtp < 0) {
@@ -81730,13 +81803,18 @@ static int ds4_session_eval_internal(ds4_session *s, int token, bool probe_mtp,
             if (errlen) snprintf(err, errlen, "Qwen3.8 graph is not initialized");
             return 1;
         }
+        if (!kn_qwen4_cache_begin_engine(e)) {
+            if (errlen) snprintf(err, errlen, "kn-cache-policy: decode blocked by rejected transition");
+            return 1;
+        }
         if (qwen4_session_replay_if_stale(s, err, errlen) != 0) return 1;
         if (s->qwen4_graph.pos >= s->qwen4_graph.ctx_cap) {
             if (errlen) snprintf(err, errlen, "context is full");
             return 1;
         }
         if (!s->glm_spec_inside) { s->glm_mtp_have = 0; s->glm_mtp_have2 = false; }
-        if (!qwen4_graph_forward_token(&s->qwen4_graph, &e->model, &e->weights, token, s->logits)) {
+        if (!qwen4_graph_forward_token(&s->qwen4_graph, &e->model, &e->weights, token, s->logits) ||
+            !kn_qwen4_cache_decoded_engine(e)) {
             if (errlen) snprintf(err, errlen, "Qwen3.8 decode failed");
             s->checkpoint_valid = false;
             return 1;

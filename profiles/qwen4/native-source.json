@@ -1,22 +1,24 @@
 {
   "files": {
-    "Makefile": "d8c2f1663cde73582968b3e4bb3e9533221f3e47e8178a30a20933e3bd6ff6ba",
-    "ds4.c": "c2229a2dbb5be76a3a669d386598c3b79efe341b7a2e1502c1f954fb31f2a180",
+    "Makefile": "5f686be486f68053a02aea565b68feb947d0e08e04ce13ceb3fc2d95b9276929",
+    "ds4.c": "52193750f4208c684cd1c0e66a63fd5425d279f5bcf635a958137271d639d5ad",
     "ds4.h": "356de2dc37784d521b08c686c533b253c05906792edb5059297afb0bc162e4b1",
     "ds4_bench.c": "d52c8190c04e0c07b65d0e67de992374040b60e40fd00aaf2af4c208b92432f0",
     "ds4_cli.c": "68606a43979a5171291b3a271644102cdec8d92b82fd6aef80398a87d34d4cc2",
     "ds4_gpu.h": "26edca34770e5eafd8dd901fbc94b980681cc4e46a9f497402eb6f469e4c7fec",
     "ds4_metal.m": "fec872f79170563a5852a70481157066d281ede329b7776652593bc45f59a1ee",
     "ds4_server.c": "46a81707de604fb772ef69acb5c9c7307284de40c1482d975e19aa416f76bd59",
+    "kn_qwen4_cache_policy.h": "e759b0db2e25b0007faee26b3a3828cbc38ae1f9baf761af055c23747d6a9a6f",
     "metal/qwen4.metal": "9121d4bb54ba816f21b5219e20692f0fa2607fc06619318fb9b65e33c644bde4"
   },
   "limitations": [
-    "static serving only",
-    "phase transition benchmark-only",
+    "static default",
+    "opt-in engine-lifetime cold-grow; no populated shrink",
     "physical qualification pending"
   ],
   "materializer_revision": "7d8f578670fd373023abd257cf74add2c89a3722",
   "phase_patch_sha256": "40c77fc94e596ab589b18faedeb2b7b84cd67ab1e257a796136fe4a27778fe78",
+  "policy_revision": "4669ef70eaaa675fea277d108735b05e27d19199",
   "profile_id": "qwen4-m6-32gb-static2",
   "schema_version": 1,
   "source_base": "bcead18b6733f7a18f88660a659490a7e6e1738c"
