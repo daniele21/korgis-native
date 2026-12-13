@@ -1,0 +1,40 @@
+name: Qwen4 v0.1 one-shot source publication
+on:
+  push:
+    branches: [integration/qwen4-engine-v0.1]
+    paths: ['.github/workflows/qwen4-engine-publish-once.yml']
+permissions:
+  contents: write
+concurrency:
+  group: qwen4-engine-publish-once
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'daniele21/korgis-native' && github.actor == 'daniele21' && github.event_name == 'push' && github.ref == 'refs/heads/integration/qwen4-engine-v0.1' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Materialize reviewed source and commit to integration branch only
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch=integration/qwen4-engine-v0.1
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse HEAD^)" == "c45d41d23d1fd5cc87d5e98cceb4b3d3fcb7d755" ]]
+          [[ "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" == "$GITHUB_SHA" ]]
+          git switch -C "$branch" "$GITHUB_SHA"
+          [[ ! -e profiles/qwen4/native-source.json ]]
+          python3 scripts/qwen4_engine.py self-test
+          python3 scripts/qwen4_engine.py prepare
+          git diff --check
+          git add -- ds4.c ds4.h ds4_gpu.h ds4_metal.m ds4_bench.c profiles/qwen4/native-source.json
+          git diff --cached --check
+          [[ "$(git diff --cached --name-only | LC_ALL=C sort | paste -sd ',' -)" == 'ds4.c,ds4.h,ds4_bench.c,ds4_gpu.h,ds4_metal.m,profiles/qwen4/native-source.json' ]]
+          PYTHONPATH=scripts python3 -c 'import qwen4_engine as e; print(e.source_manifest(e.ROOT))'
+          git -c user.name='Korgis Native CI' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'KN-13/14/17: materialize selected Qwen4 native sources'
+          git push origin "HEAD:refs/heads/$branch"
+          echo "KN_MATERIALIZED_COMMIT=$(git rev-parse HEAD)"
