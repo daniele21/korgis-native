@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "qwen4-m6-32gb-static2",
+  "status": "integration_candidate_not_qualified",
+  "model": {
+    "id": "qwen4-35b-a3b",
+    "bytes": 66253568128,
+    "sha256": "9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956"
+  },
+  "hardware": {
+    "model": "Mac18,5",
+    "ram_bytes": 34359738368,
+    "backend": "metal"
+  },
+  "cache": {
+    "mode": "static",
+    "target_gib": 2,
+    "effective_experts": 701,
+    "prefill_chunk": 128
+  },
+  "workers": {
+    "count": 4,
+    "qos": "utility"
+  },
+  "context": {
+    "default": 8192,
+    "allowed": [
+      4096,
+      8192
+    ]
+  },
+  "mtp": false,
+  "session_count": 1,
+  "source_base": "bcead18b6733f7a18f88660a659490a7e6e1738c",
+  "phase_patch_sha256": "40c77fc94e596ab589b18faedeb2b7b84cd67ab1e257a796136fe4a27778fe78"
+}

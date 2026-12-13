@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Guarded Qwen4 integration server: prebuilt native engine, no runtime source patches."""
+import argparse
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+import qwen4_engine as engine
+base = engine.load_module("kn_guard", "scripts/run-local-baseline.py")
+PROFILE = engine.PROFILE
+ALIASES = {"qwen4-35b-a3b-chat", "qwen4-35b-a3b-reasoner"}
+MODEL_SHA = PROFILE["model"]["sha256"]
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def model_ids(payload):
+    return {item["id"] for item in payload["data"]}
+
+
+def observe_memory(initial, samples, *, force=False):
+    """Override only the research warning/swap stop, not native admission."""
+    if not force:
+        return base.guard(initial, samples)
+    h = base.host()
+    warnings = []
+    if h["pressure_level"] == 2:
+        warnings.append("memory pressure warning")
+    if h["swap_used_bytes"] - initial["swap_used_bytes"] > base.SWAP_LIMIT:
+        warnings.append("swap growth exceeds 64 MiB")
+    previous = samples[-1].get("override_warnings", []) if samples else []
+    samples.append({**h, "override_warnings": warnings})
+    if h["pressure_level"] not in (1, 2):
+        raise RuntimeError("critical or unknown memory pressure: " + str(h))
+    if warnings and warnings != previous:
+        print("KN_HTTP_MEMORY_OVERRIDE=" + json.dumps(samples[-1]), file=sys.stderr, flush=True)
+    return h
+
+
+def self_test():
+    assert model_ids({"data": [{"id": a} for a in ALIASES]}) == ALIASES
+    assert len(MODEL_SHA) == 64
+    engine.self_test()
+    from unittest.mock import patch
+    initial = {"pressure_level": 1, "swap_used_bytes": 0}
+    warning = {"pressure_level": 2, "swap_used_bytes": base.SWAP_LIMIT + 1}
+    swap_only = {**warning, "pressure_level": 1}
+    for observation in (warning, swap_only):
+        with patch.object(base, "host", return_value=observation):
+            try:
+                observe_memory(initial, [])
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("strict policy accepted threshold breach")
+            samples = []
+            assert observe_memory(initial, samples, force=True) == observation
+            assert samples[0]["override_warnings"]
+    for level in (4, 0, 3):
+        with patch.object(base, "host", return_value={**warning, "pressure_level": level}):
+            samples = []
+            try:
+                observe_memory(initial, samples, force=True)
+            except RuntimeError:
+                assert samples[0]["pressure_level"] == level
+            else:
+                raise AssertionError("override accepted critical/unknown pressure")
+    with patch.object(base, "host", return_value=initial):
+        assert observe_memory(initial, [], force=True) == initial
+    print("KN_HTTP_SELFTEST=PASS (helper only)")
+
+
+def busy():
+    for name in ("ds4", "ds4-server", "ds4-bench", "ds4-eval", "llama-server", "llama-cli", "powermetrics"):
+        if subprocess.run(["pgrep", "-x", name], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode != 1:
+            raise RuntimeError("busy host: " + name)
+
+
+def worker_audit(raw):
+    pools = re.findall(r"^kn-pool threads=(\d+)$", raw, re.M)
+    workers = re.findall(r"^kn-worker id=(\d+) qos=(\d+) relative=(-?\d+)$", raw, re.M)
+    count = PROFILE["workers"]["count"]
+    if pools != [str(count)] or len(workers) != count or {int(x[0]) for x in workers} != set(range(count)):
+        raise RuntimeError("worker pool audit mismatch")
+    if any(int(x[1]) != 17 or int(x[2]) != 0 for x in workers):
+        raise RuntimeError("worker QoS audit mismatch")
+    if "pread pool thread creation failed" in raw or "pread thread creation failed" in raw:
+        raise RuntimeError("worker fallback detected")
+    return {"pool_threads":count,"initial_qos":[17],"relative_priority":[0]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--model", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--build-dir", type=Path)
+    parser.add_argument("--ctx", type=int, choices=PROFILE["context"]["allowed"], default=PROFILE["context"]["default"])
+    parser.add_argument("--port", type=int, default=8081)
+    parser.add_argument("--quiet-host", action="store_true")
+    parser.add_argument("--force", action="store_true",
+                        help="Research only: continue on pressure warning or swap growth; critical pressure still stops")
+    parser.add_argument("--max-seconds", type=int, default=14400)
+    args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not (args.model and args.out and args.build_dir and args.quiet_host):
+        parser.error("--model, --out, --build-dir and --quiet-host required")
+    if not 1024 <= args.port <= 65535 or not 1 <= args.max_seconds <= 43200:
+        parser.error("invalid port or bounded lifetime")
+    engine.host_check()
+    model, out = args.model.resolve(), args.out.resolve()
+    if not model.is_file() or model.stat().st_size != PROFILE["model"]["bytes"]:
+        parser.error("exact inventoried local Qwen4 artifact required; no download")
+    source, build_data = engine.verify_build(args.build_dir)
+    with (Path.home() / ".korgis-native-baseline.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        busy()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", args.port))
+        initial = base.host()
+        samples = []
+        observe_memory(initial, samples, force=args.force)
+        out.mkdir(parents=True, exist_ok=False)
+        report = {
+            "status": "preflight", "profile": PROFILE["id"],
+            "memory_policy": "warning_override" if args.force else "strict",
+            "initial_host": initial,
+            "source_revision": build_data["revision"],
+            "build_manifest": build_data,
+            "model_sha256": MODEL_SHA, "model_bytes": model.stat().st_size,
+            "context": args.ctx, "port": args.port, "cache_target_gib": PROFILE["cache"]["target_gib"],
+            "prefill_chunk": PROFILE["cache"]["prefill_chunk"], "mtp": PROFILE["mtp"], "session_count": PROFILE["session_count"],
+            "host_model": "Mac18,5", "host_ram_bytes": int(base.command("sysctl", "-n", "hw.memsize")),
+            "launcher_revision": base.command("git", "-C", str(ROOT), "rev-parse", "HEAD"),
+            "limitations": ["static cache, not phase D", "HTTP integration qualification pending",
+                            "repository-local cooperative lock; operator confirms host exclusivity"],
+        }
+        if args.force:
+            report["limitations"].append("research memory warning/swap override; not memory-qualified")
+        def save():
+            tmp = out / "manifest.tmp"
+            base.write_json(tmp, report)
+            tmp.replace(out / "manifest.json")
+        save()
+        proc = None
+        try:
+            if base.digest(model) != MODEL_SHA:
+                raise RuntimeError("model SHA256 differs from native inventory")
+            observe_memory(initial, samples, force=args.force)
+            binary = source / "ds4-server"
+            report["binary_sha256"] = base.digest(binary)
+            report["source_sha256"] = {name: base.digest(source / name) for name in
+                                       ("ds4.c", "ds4_metal.m", "ds4_server.c", "metal/qwen4.metal")}
+            env = engine.profile_env()
+            report["worker_config"] = {k: env[k] for k in (engine.THREADS, engine.QOS)}
+            help_text = subprocess.run([str(binary), "--help"], cwd=source, env=env,
+                                       capture_output=True, text=True, timeout=30)
+            help_output = help_text.stdout + help_text.stderr
+            (out / "server-help.txt").write_text(help_output)
+            for flag in ("--metal", "--ctx", "--host", "--port", "--ssd-streaming",
+                         "--ssd-streaming-cache-experts", "--prefill-chunk"):
+                if flag not in help_output:
+                    raise RuntimeError("server help missing " + flag)
+            cmd = [str(binary), *engine.profile_flags(model), "--ctx", str(args.ctx),
+                   "--host", "127.0.0.1", "--port", str(args.port)]
+            busy()
+            observe_memory(initial, samples, force=args.force)
+            with (out / "server.log").open("w") as log:
+                proc = subprocess.Popen(cmd, cwd=source, env=env, stdout=log,
+                                        stderr=subprocess.STDOUT, start_new_session=True)
+                url = f"http://127.0.0.1:{args.port}/v1/models"
+                start = time.monotonic()
+                ready = False
+                while proc.poll() is None and time.monotonic() - start < 300:
+                    observe_memory(initial, samples, force=args.force)
+                    try:
+                        with OPENER.open(url, timeout=2) as res:
+                            ids = model_ids(json.load(res))
+                        if not ALIASES <= ids:
+                            raise RuntimeError("expected Qwen4 chat/reasoner aliases missing")
+                        ready = True
+                        break
+                    except OSError:
+                        time.sleep(1)
+                if not ready:
+                    raise RuntimeError("server failed to become ready")
+                raw = (out / "server.log").read_text(errors="replace")
+                plans = base.parse_cache_plans(raw)
+                if not plans or plans[-1]["cache_experts"] != PROFILE["cache"]["effective_experts"]:
+                    raise RuntimeError("effective static 2 GiB expert capacity not confirmed")
+                report.update(status="running", pid=proc.pid, aliases=sorted(ids), effective_cache=plans[-1])
+                save()
+                print(f"KN_HTTP_READY=http://127.0.0.1:{args.port}/v1", flush=True)
+                print("KN_HTTP_MANIFEST=" + str(out / "manifest.json"), flush=True)
+                while proc.poll() is None and time.monotonic() - start < args.max_seconds:
+                    observe_memory(initial, samples, force=args.force)
+                    with (out / "server.log").open("rb") as observed:
+                        observed.seek(0, os.SEEK_END)
+                        observed.seek(max(0, observed.tell() - 65536))
+                        tail = observed.read().decode(errors="replace")
+                    if ("could not mlock all buffers" in tail or "pread pool thread creation failed" in tail
+                            or "pread thread creation failed" in tail):
+                        raise RuntimeError("native memory or worker fallback")
+                    time.sleep(1)
+                if proc.poll() is not None:
+                    raise RuntimeError("server exited unexpectedly")
+                report["status"] = "lifetime_expired"
+        except KeyboardInterrupt:
+            report["status"] = "operator_stopped"
+        except BaseException as exc:
+            report.update(status="stopped_error", error=str(exc))
+            raise
+        finally:
+            if proc is not None:
+                base.stop(proc)
+            raw = (out / "server.log").read_text(errors="replace") if (out / "server.log").exists() else ""
+            try:
+                report["worker_audit"] = worker_audit(raw)
+            except RuntimeError as exc:
+                report["worker_audit"] = {"status": "unconfirmed", "reason": str(exc)}
+            base.write_json(out / "host-samples.json", samples)
+            save()
+
+
+if __name__ == "__main__":
+    main()

@@ -30,3 +30,5 @@ Updated 2026-12-11. This index is the entry point; the technical roadmap and exe
 For each new experiment record its source/binary identity, configuration, workload, parity, raw evidence location, paired outcome and review decision. Keep private raw logs out of Git. Do not equate protocol implementation, canary parity, microbenchmark gains, whole-model gains, or release acceptance.
 
 - [Qwen4 HTTP capability research](research/QWEN4-HTTP-CAPABILITY.md) — guarded static-cache serving candidate; phase-D HTTP lifecycle pending.
+
+- [Qwen4 engine v0.1 integration](QWEN4-ENGINE-V0.1.md) — selected static profile, one-time source materialization, reusable build, qualification gates.

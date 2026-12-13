@@ -137,3 +137,7 @@ KN-06/07/08 exploratory, branch `experiment/qwen4-http-capability`, base `7ca5fe
 
 
 2026-12-13 follow-up (KN-06/07/08): operator pilot confirmed HTTP identity but stopped on pressure level 2 before a valid benchmark result. Explicit `--force` permits advisory pressure/swap breaches only in this research launcher; critical/unknown pressure and native admission remain enforced. Hypothesis: the prior stop was caused by the research threshold rather than a native failure. Exit criteria: complete synthetic HTTP response and retain memory observations; no performance/memory qualification from forced runs. Formal gates unchanged; physical rerun pending.
+
+## Qwen4 v0.1 integration — 2026-12-13
+
+KN-06/08/13/14/15/17/22 ACTIVE integration candidate, branch `integration/qwen4-engine-v0.1`, base `437dc200dacfd4883db70c0dcede6f956f193f84`. Scope: one-time exact source materialization, static profile, separate reusable build and server. Physical tests and phase-D HTTP lifecycle pending; formal gates unchanged. [Runbook](QWEN4-ENGINE-V0.1.md). No main/default promotion.

@@ -10,6 +10,10 @@ A planned low-level, Metal-first inference engine for selected local AI models, 
 
 Own the native execution path: model graphs, Metal kernels, tensor residency, SSD-backed weights, caching, scheduling and measurable efficiency. Prefer a small set of deliberately selected models to universal GGUF compatibility. Korgis Native must run independently of [Korgis](https://github.com/daniele21/korgis), which remains the control plane. Reuse upstream code before optimizing; preserve correctness and establish measured improvements before claiming them.
 
+## Qwen4 engine v0.1 integration candidate
+
+See [build and serve instructions](docs/QWEN4-ENGINE-V0.1.md). Static 2 GiB integration profile; source materialization and physical qualification pending. No main/default promotion.
+
 ## Start here
 
 - [Documentation index](docs/INDEX.md) — start here
