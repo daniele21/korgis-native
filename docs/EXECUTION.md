@@ -134,3 +134,6 @@ All lanes on experiment/phase-aware-expert-cache, frozen base bcead18b6733f7a18f
 ## Qwen4 HTTP capability lane (2026-12-13)
 
 KN-06/07/08 exploratory, branch `experiment/qwen4-http-capability`, base `7ca5feb34bdb9b0899ff05fd86fe70f8c92c96fa`. Owner: HTTP capability research (isolated launcher/docs; no frozen-source edits). Static 2 GiB bitmap + four Utility workers; [protocol](research/QWEN4-HTTP-CAPABILITY.md). Physical build, identity, free-generation and pressure gates pending. Phase-D per-request lifecycle remains blocked on a safe shrink/retention design. Formal gate states unchanged.
+
+
+2026-12-13 follow-up (KN-06/07/08): operator pilot confirmed HTTP identity but stopped on pressure level 2 before a valid benchmark result. Explicit `--force` permits advisory pressure/swap breaches only in this research launcher; critical/unknown pressure and native admission remain enforced. Hypothesis: the prior stop was caused by the research threshold rather than a native failure. Exit criteria: complete synthetic HTTP response and retain memory observations; no performance/memory qualification from forced runs. Formal gates unchanged; physical rerun pending.

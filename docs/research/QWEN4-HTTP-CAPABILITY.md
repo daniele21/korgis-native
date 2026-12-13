@@ -29,6 +29,18 @@ staging. It waits for the expected aliases and 701 experts, monitors normal
 pressure/64 MiB swap growth, writes a local manifest, and stops only the owned
 process group. Ctrl-C closes the server. No global process killing, downloads,
 or global cache purge. The local lock is not a host-wide cross-repo lock.
+### Explicit warning override (exploratory only)
+
+Append `--force` to the launch command to continue on Darwin pressure level 2
+and swap growth above 64 MiB, including preflight. The launcher still samples
+pressure/swap, emits `KN_HTTP_MEMORY_OVERRIDE` on warning changes, and records
+`memory_policy: warning_override`, initial host counters and sample warnings.
+Critical/unknown pressure, unreadable counters, native allocation/worker failure,
+identity, exclusive inference checks and bounded lifetime remain enforced. This
+only changes the launcher stop policy, not the native allocation configuration.
+Forced runs are exploratory and cannot satisfy normal-pressure performance or
+memory qualification gates. Keep their run IDs separate.
+
 For the frozen reference arm use --profile reference with a different output path;
 keep the results separate from the candidate arm.
 
@@ -56,4 +68,4 @@ audits, with an explicit reference-vs-candidate free-generation gate.
    commit IDs. Worker QoS audit occurs on shutdown; missing audit is not a pass.
 5. Formal KN gates remain OPEN; no release promotion.
 
-No target Mac execution or build result is established by this commit.
+The operator's 2026-12-13 pilot reported a successful build/HTTP identity check but stopped at pressure level 2 (809631744 bytes swap occupied). No completed inference or pressure qualification was established. The warning override is a follow-up diagnostic change, not a qualified serving configuration.

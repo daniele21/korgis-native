@@ -14,6 +14,7 @@ import platform
 import re
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -32,9 +33,54 @@ def model_ids(payload):
     return {item["id"] for item in payload["data"]}
 
 
+def observe_memory(initial, samples, *, force=False):
+    """Override only the research warning/swap stop, not native admission."""
+    if not force:
+        return base.guard(initial, samples)
+    h = base.host()
+    warnings = []
+    if h["pressure_level"] == 2:
+        warnings.append("memory pressure warning")
+    if h["swap_used_bytes"] - initial["swap_used_bytes"] > base.SWAP_LIMIT:
+        warnings.append("swap growth exceeds 64 MiB")
+    previous = samples[-1].get("override_warnings", []) if samples else []
+    samples.append({**h, "override_warnings": warnings})
+    if h["pressure_level"] not in (1, 2):
+        raise RuntimeError("critical or unknown memory pressure: " + str(h))
+    if warnings and warnings != previous:
+        print("KN_HTTP_MEMORY_OVERRIDE=" + json.dumps(samples[-1]), file=sys.stderr, flush=True)
+    return h
+
+
 def self_test():
     assert model_ids({"data": [{"id": a} for a in ALIASES]}) == ALIASES
     assert len(MODEL_SHA) == len(PATCH_SHA) == 64
+    from unittest.mock import patch
+    initial = {"pressure_level": 1, "swap_used_bytes": 0}
+    warning = {"pressure_level": 2, "swap_used_bytes": base.SWAP_LIMIT + 1}
+    swap_only = {**warning, "pressure_level": 1}
+    for observation in (warning, swap_only):
+        with patch.object(base, "host", return_value=observation):
+            try:
+                observe_memory(initial, [])
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("strict policy accepted threshold breach")
+            samples = []
+            assert observe_memory(initial, samples, force=True) == observation
+            assert samples[0]["override_warnings"]
+    for level in (4, 0, 3):
+        with patch.object(base, "host", return_value={**warning, "pressure_level": level}):
+            samples = []
+            try:
+                observe_memory(initial, samples, force=True)
+            except RuntimeError:
+                assert samples[0]["pressure_level"] == level
+            else:
+                raise AssertionError("override accepted critical/unknown pressure")
+    with patch.object(base, "host", return_value=initial):
+        assert observe_memory(initial, [], force=True) == initial
     print("KN_HTTP_SELFTEST=PASS (helper only)")
 
 
@@ -78,6 +124,8 @@ def main():
     parser.add_argument("--ctx", type=int, choices=(4096, 8192), default=8192)
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--quiet-host", action="store_true")
+    parser.add_argument("--force", action="store_true",
+                        help="Research only: continue on pressure warning or swap growth; critical pressure still stops")
     parser.add_argument("--max-seconds", type=int, default=14400)
     args = parser.parse_args()
     if args.self_test:
@@ -99,10 +147,13 @@ def main():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", args.port))
         initial = base.host()
-        base.guard(initial)
+        samples = []
+        observe_memory(initial, samples, force=args.force)
         out.mkdir(parents=True, exist_ok=False)
         report = {
             "status": "preflight", "profile": args.profile,
+            "memory_policy": "warning_override" if args.force else "strict",
+            "initial_host": initial,
             "source_revision": phase.BASE,
             "model_sha256": MODEL_SHA, "model_bytes": model.stat().st_size,
             "context": args.ctx, "port": args.port, "cache_target_gib": 2,
@@ -112,17 +163,18 @@ def main():
             "limitations": ["static cache, not phase D", "HTTP research qualification pending",
                             "repository-local cooperative lock; operator confirms host exclusivity"],
         }
+        if args.force:
+            report["limitations"].append("research memory warning/swap override; not memory-qualified")
         def save():
             tmp = out / "manifest.tmp"
             base.write_json(tmp, report)
             tmp.replace(out / "manifest.json")
         save()
         proc = None
-        samples = []
         try:
             if base.digest(model) != MODEL_SHA:
                 raise RuntimeError("model SHA256 differs from native inventory")
-            base.guard(initial)
+            observe_memory(initial, samples, force=args.force)
             source = build(out, args.profile)
             binary = source / "ds4-server"
             report["binary_sha256"] = base.digest(binary)
@@ -144,7 +196,7 @@ def main():
                    "--host", "127.0.0.1", "--port", str(args.port), "--ssd-streaming",
                    "--ssd-streaming-cache-experts", "2GB", "--prefill-chunk", "128"]
             busy()
-            base.guard(initial)
+            observe_memory(initial, samples, force=args.force)
             with (out / "server.log").open("w") as log:
                 proc = subprocess.Popen(cmd, cwd=source, env=env, stdout=log,
                                         stderr=subprocess.STDOUT, start_new_session=True)
@@ -152,7 +204,7 @@ def main():
                 start = time.monotonic()
                 ready = False
                 while proc.poll() is None and time.monotonic() - start < 300:
-                    base.guard(initial, samples)
+                    observe_memory(initial, samples, force=args.force)
                     try:
                         with OPENER.open(url, timeout=2) as res:
                             ids = model_ids(json.load(res))
@@ -173,7 +225,7 @@ def main():
                 print(f"KN_HTTP_READY=http://127.0.0.1:{args.port}/v1", flush=True)
                 print("KN_HTTP_MANIFEST=" + str(out / "manifest.json"), flush=True)
                 while proc.poll() is None and time.monotonic() - start < args.max_seconds:
-                    base.guard(initial, samples)
+                    observe_memory(initial, samples, force=args.force)
                     with (out / "server.log").open("rb") as observed:
                         observed.seek(0, os.SEEK_END)
                         observed.seek(max(0, observed.tell() - 65536))
