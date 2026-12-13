@@ -10,7 +10,7 @@ KN-06/08/13/14/15/17/22. Base `437dc200dacfd4883db70c0dcede6f956f193f84`. No pro
 - Source is materialized once, then committed; builds archive that committed source. Serving consumes a prebuilt, hash-checked binary and never applies patches.
 
 ## Operator steps
-Run from the existing repository. The direct-source materialization commit is pending; the helper verifies frozen source and exact experimental patch before writing five tracked files. Review diff and commit before building.
+The source materialization was committed at `3503e37418943afd360a7971e22c88c0735f27ed` by [one-shot publication](https://github.com/daniele21/korgis-native/actions/runs/49096048908), after offline validation [49095282054](https://github.com/daniele21/korgis-native/actions/runs/49095282054). No runtime patching or prepare is required. The first M6 validation [49095473235](https://github.com/daniele21/local-runner-infra/actions/runs/49095473235) stopped before materialization because ds4-server was already active. Never stop another process to obtain a benchmark slot.
 
 ```bash
 cd "$HOME/Personal/korgis-native"
@@ -18,15 +18,7 @@ git fetch origin
 git switch integration/qwen4-engine-v0.1
 git pull --ff-only
 python3 scripts/qwen4_engine.py self-test
-python3 scripts/qwen4_engine.py prepare
-git diff --stat
-git diff --check
-git add ds4.c ds4.h ds4_gpu.h ds4_metal.m ds4_bench.c profiles/qwen4/native-source.json
-git commit -m "KN-13/14/17: materialize selected Qwen4 engine sources"
-git push origin integration/qwen4-engine-v0.1
 ```
-
-If prepare reports a mismatch, stop and retain the output; do not disable its source gate. If already materialized/committed, skip prepare.
 
 ```bash
 KN_BUILD="$HOME/Personal/korgis-native-results/engine-v01-$(date +%Y%m%d-%H%M%S)"

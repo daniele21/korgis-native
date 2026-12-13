@@ -141,3 +141,5 @@ KN-06/07/08 exploratory, branch `experiment/qwen4-http-capability`, base `7ca5fe
 ## Qwen4 v0.1 integration — 2026-12-13
 
 KN-06/08/13/14/15/17/22 ACTIVE integration candidate, branch `integration/qwen4-engine-v0.1`, base `437dc200dacfd4883db70c0dcede6f956f193f84`. Scope: one-time exact source materialization, static profile, separate reusable build and server. Physical tests and phase-D HTTP lifecycle pending; formal gates unchanged. [Runbook](QWEN4-ENGINE-V0.1.md). No main/default promotion.
+
+2026-12-13 integration checkpoint: offline run 49095282054 PASS; first physical run 49095473235 refused busy host ds4-server before build. Native source materialized and published by hosted run 49096048908 at 3503e37418943afd360a7971e22c88c0735f27ed. No source patches at runtime. Physical build/qualification remains pending; no main promotion.

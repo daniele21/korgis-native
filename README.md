@@ -12,7 +12,7 @@ Own the native execution path: model graphs, Metal kernels, tensor residency, SS
 
 ## Qwen4 engine v0.1 integration candidate
 
-See [build and serve instructions](docs/QWEN4-ENGINE-V0.1.md). Static 2 GiB integration profile; source materialization and physical qualification pending. No main/default promotion.
+See [build and serve instructions](docs/QWEN4-ENGINE-V0.1.md). Static 2 GiB integration profile; source materialized; physical qualification pending. No main/default promotion.
 
 ## Start here
 
