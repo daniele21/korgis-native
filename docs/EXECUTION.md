@@ -147,3 +147,5 @@ KN-06/08/13/14/15/17/22 ACTIVE integration candidate, branch `integration/qwen4-
 ## Qwen4 phase-aware native execution — 2026-12-13
 
 KN-13/14/17 ACTIVE exploratory, owner native cache integration, branch `experiment/qwen4-native-phase-policy`, base `3d9f827faed40abd193804c6cc1eed338afe4a01`. Static integration remains the reference. [Design and gates](research/QWEN4-NATIVE-PHASE-POLICY.md). Static physical run 49096136781 deferred: ds4-server busy. No main/default promotion. Physical qualification pending.
+
+Phase-policy source commit 87fb9970f369cd4044ea45205d4b6ff1099a49ae, hosted offline run 49097228515 PASS. Native hooks committed; no populated cache shrink. Metal and model parity remain open.

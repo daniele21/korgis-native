@@ -1,0 +1,27 @@
+name: Qwen4 phase policy offline validation
+on:
+  push:
+    branches: [experiment/qwen4-native-phase-policy]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/experiment/qwen4-native-phase-policy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native source identity and policy helpers
+        run: |
+          PYTHONPATH=scripts python3 -c 'import qwen4_engine as e; print(e.source_manifest(e.ROOT))'
+          cc -std=c11 -O2 -Wall -Wextra -Werror tests/test_kn_qwen4_cache_policy.c -o /tmp/kn-cache-test
+          /tmp/kn-cache-test
+          python3 scripts/qwen4_engine.py self-test
+          python3 scripts/serve-qwen4.py --self-test
+      - name: C core syntax checks (not Metal qualification)
+        run: |
+          cc -std=c99 -D_GNU_SOURCE -DDS4_NO_GPU -fsyntax-only ds4.c
+          cc -std=c99 -D_GNU_SOURCE -fsyntax-only ds4.c
