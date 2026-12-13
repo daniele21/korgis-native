@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Materialize once, commit, then build Qwen4 without experimental source rewriting."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -9,6 +11,7 @@ from pathlib import Path
 import platform
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_PATH = ROOT / "profiles/qwen4/m6-32gb-static2.json"
@@ -113,8 +116,25 @@ def profile_env():
     env.update({THREADS:str(PROFILE["workers"]["count"]), QOS:PROFILE["workers"]["qos"]})
     return env
 
+def busy():
+    for name in ("ds4", "ds4-server", "ds4-bench", "ds4-eval", "llama-server", "llama-cli", "powermetrics"):
+        if subprocess.run(["pgrep", "-x", name], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode != 1:
+            raise RuntimeError("busy host: " + name)
+
+@contextmanager
+def exclusive():
+    with (Path.home() / ".korgis-native-baseline.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        busy()
+        yield
+
 def build(out):
     host_check()
+    with exclusive():
+        build_locked(out)
+
+def build_locked(out):
     if git("status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError("commit materialized source before building")
     source_manifest(ROOT)
@@ -153,6 +173,74 @@ def verify_build(out):
         raise RuntimeError("build source/binary identity mismatch")
     return source, data
 
+def run_flags(kind, model, prompt, context, tokens, frontier=512):
+    if context not in PROFILE["context"]["allowed"] or not 1 <= tokens < context:
+        raise ValueError("invalid context or generation budget")
+    flags = profile_flags(model) + ["--prompt-file", str(prompt)]
+    if kind == "cli":
+        return flags + ["--ctx", str(context), "-n", str(tokens), "--temp", "0", "--seed", "42", "--nothink"]
+    if kind != "bench" or frontier < 1 or frontier + tokens >= context:
+        raise ValueError("invalid benchmark frontier")
+    return flags + ["--ctx-start", str(frontier), "--ctx-max", str(frontier),
+                    "--ctx-alloc", str(context), "--gen-tokens", str(tokens), "--teacher-forced-decode"]
+
+def run_native(args):
+    host_check()
+    model, prompt, out = args.model.resolve(), args.prompt_file.resolve(), args.out.resolve()
+    if not model.is_file() or model.stat().st_size != PROFILE["model"]["bytes"]:
+        raise RuntimeError("exact local model required")
+    if not prompt.is_file():
+        raise RuntimeError("prompt file missing")
+    if not args.quiet_host or not 1 <= args.max_seconds <= 43200:
+        raise RuntimeError("confirm quiet host and bounded runtime")
+    source, data = verify_build(args.build_dir)
+    target = "ds4" if args.kind == "cli" else "ds4-bench"
+    cmd = [str(source / target), *run_flags(args.kind, model, prompt, args.ctx, args.tokens, args.frontier)]
+    if args.kind == "bench":
+        cmd += ["--csv", str(out / "native.csv")]
+    guard = load_module("kn_runtime_guard", "scripts/run-local-baseline.py")
+    with exclusive():
+        initial = guard.host()
+        samples = []
+        guard.guard(initial, samples)
+        if digest(model) != PROFILE["model"]["sha256"]:
+            raise RuntimeError("model digest mismatch")
+        guard.guard(initial, samples)
+        out.mkdir(parents=True, exist_ok=False)
+        report = {"profile_id":PROFILE["id"], "build":data, "kind":args.kind,
+                  "context":args.ctx,"tokens":args.tokens,"frontier":args.frontier if args.kind=="bench" else None,
+                  "status":"running", "initial_host":initial,"memory_policy":"strict"}
+        proc = None
+        try:
+            with (out / "native.log").open("w") as log:
+                proc = subprocess.Popen(cmd, cwd=source, env=profile_env(), stdout=log,
+                                        stderr=subprocess.STDOUT, start_new_session=True)
+                start = time.monotonic()
+                while proc.poll() is None:
+                    guard.guard(initial, samples)
+                    if time.monotonic() - start > args.max_seconds:
+                        raise RuntimeError("native runtime exceeded bound")
+                    time.sleep(0.5)
+                guard.guard(initial, samples)
+                if proc.returncode:
+                    raise RuntimeError("native process exited: " + str(proc.returncode))
+            raw = (out / "native.log").read_text(errors="replace")
+            plans = guard.parse_cache_plans(raw)
+            if not plans or plans[-1]["cache_experts"] != PROFILE["cache"]["effective_experts"]:
+                raise RuntimeError("effective cache mismatch")
+            if any(msg in raw for msg in ("could not mlock all buffers","pread pool thread creation failed","pread thread creation failed")):
+                raise RuntimeError("native allocation/worker fallback")
+            report.update(status="complete_review_required", effective_cache=plans[-1])
+        except BaseException as exc:
+            report.update(status="stopped_error", error=str(exc))
+            raise
+        finally:
+            if proc is not None and proc.poll() is None:
+                guard.stop(proc)
+            guard.write_json(out / "host-samples.json", samples)
+            guard.write_json(out / "manifest.json", report)
+    print("KN_QWEN4_RUN=" + str(out), flush=True)
+
 def self_test():
     assert PROFILE["cache"]["mode"] == "static"
     assert PROFILE["workers"] == {"count":4,"qos":"utility"}
@@ -162,6 +250,16 @@ def self_test():
     assert profile_env()[THREADS] == "4" and profile_env()[QOS] == "utility"
     assert PROFILE["context"]["default"] in PROFILE["context"]["allowed"]
     assert not PROFILE["mtp"] and PROFILE["session_count"] == 1
+    assert "--nothink" in run_flags("cli","model","prompt",4096,64)
+    bench = run_flags("bench","model","prompt",4096,256)
+    assert "--teacher-forced-decode" in bench and bench[bench.index("--ctx-alloc")+1]=="4096"
+    for kind, ctx, tokens, frontier in (("bad",4096,64,512),("bench",4096,4090,512),("cli",2048,64,512)):
+        try:
+            run_flags(kind,"model","prompt",ctx,tokens,frontier)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid invocation accepted")
     print("KN_QWEN4_PROFILE_SELFTEST=PASS (configuration only)")
 
 if __name__ == "__main__":
@@ -171,10 +269,23 @@ if __name__ == "__main__":
     sub.add_parser("self-test")
     b = sub.add_parser("build")
     b.add_argument("--out", type=Path, required=True)
+    r = sub.add_parser("run")
+    r.add_argument("kind", choices=("cli","bench"))
+    r.add_argument("--model", type=Path, required=True)
+    r.add_argument("--build-dir", type=Path, required=True)
+    r.add_argument("--prompt-file", type=Path, required=True)
+    r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--ctx", type=int, choices=PROFILE["context"]["allowed"], default=4096)
+    r.add_argument("--tokens", type=int, default=64)
+    r.add_argument("--frontier", type=int, default=512)
+    r.add_argument("--max-seconds", type=int, default=600)
+    r.add_argument("--quiet-host", action="store_true")
     args = parser.parse_args()
     if args.action == "prepare":
         prepare()
     elif args.action == "build":
         build(args.out)
+    elif args.action == "run":
+        run_native(args)
     else:
         self_test()

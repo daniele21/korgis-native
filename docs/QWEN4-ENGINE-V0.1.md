@@ -39,6 +39,23 @@ python3 scripts/serve-qwen4.py --build-dir "$KN_BUILD" --model "$KN_MODEL" \
 
 Set KN_MODEL to the previously inventoried local GGUF. No download. Explicit `--force` is exploratory warning override only, not a qualified profile; critical/unknown pressure still stops. Use the existing MCB endpoint at localhost:8081. The binaries ds4, ds4-server and ds4-bench share native core objects; benchmark and CLI invocation parity still require separate testing. No model-specific graph extraction yet.
 
+## Shared CLI and benchmark smoke
+After shutting down the HTTP server, the same built native binaries can be launched with the exact same static profile (guarded, deterministic greedy CLI, teacher-forced benchmark). The prompt file must be local and long enough for the benchmark frontier plus requested generation tokens.
+
+```bash
+KN_PROMPT="$HOME/Personal/korgis-native/speed-bench/promessi_sposi.txt"
+KN_SHORT="$HOME/Personal/korgis-native-results/engine-smoke-prompt.txt"
+printf 'What is 2 + 2? Answer briefly.\n' > "$KN_SHORT"
+python3 scripts/qwen4_engine.py run cli --build-dir "$KN_BUILD" --model "$KN_MODEL" \
+  --prompt-file "$KN_SHORT" --ctx 4096 --tokens 64 --quiet-host \
+  --out "$HOME/Personal/korgis-native-results/engine-cli-$(date +%Y%m%d-%H%M%S)"
+python3 scripts/qwen4_engine.py run bench --build-dir "$KN_BUILD" --model "$KN_MODEL" \
+  --prompt-file "$KN_PROMPT" --ctx 4096 --frontier 512 --tokens 256 --quiet-host \
+  --out "$HOME/Personal/korgis-native-results/engine-bench-$(date +%Y%m%d-%H%M%S)"
+```
+
+For CLI use a short prompt file that fits the allocated context, rather than the full benchmark fixture. Build, CLI, benchmark and HTTP share the cooperative repository lock. Operator must still confirm no other repo inference or large build. Run logs may contain prompt/output; keep them private.
+
 ## Acceptance and gates
 1. Clean materialization, source identity, Mac build/help for all three binaries, retain build manifest.
 2. Free-generation reference parity with matched sampling, all thinking modes, repeated requests, context 4096/8192, truncation and cleanup; retain HTTP and worker audit.

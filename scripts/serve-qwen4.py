@@ -79,13 +79,6 @@ def self_test():
     print("KN_HTTP_SELFTEST=PASS (helper only)")
 
 
-def busy():
-    for name in ("ds4", "ds4-server", "ds4-bench", "ds4-eval", "llama-server", "llama-cli", "powermetrics"):
-        if subprocess.run(["pgrep", "-x", name], stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL).returncode != 1:
-            raise RuntimeError("busy host: " + name)
-
-
 def worker_audit(raw):
     pools = re.findall(r"^kn-pool threads=(\d+)$", raw, re.M)
     workers = re.findall(r"^kn-worker id=(\d+) qos=(\d+) relative=(-?\d+)$", raw, re.M)
@@ -125,7 +118,7 @@ def main():
     source, build_data = engine.verify_build(args.build_dir)
     with (Path.home() / ".korgis-native-baseline.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        busy()
+        engine.busy()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", args.port))
         initial = base.host()
@@ -174,7 +167,7 @@ def main():
                     raise RuntimeError("server help missing " + flag)
             cmd = [str(binary), *engine.profile_flags(model), "--ctx", str(args.ctx),
                    "--host", "127.0.0.1", "--port", str(args.port)]
-            busy()
+            engine.busy()
             observe_memory(initial, samples, force=args.force)
             with (out / "server.log").open("w") as log:
                 proc = subprocess.Popen(cmd, cwd=source, env=env, stdout=log,
