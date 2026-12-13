@@ -1066,6 +1066,34 @@ static double g_stream_expert_cache_layer_pread_ms[DS4_METAL_STREAM_EXPERT_CACHE
 static uint64_t g_stream_expert_cache_layer_last_hits[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
 static uint64_t g_stream_expert_cache_layer_last_misses[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
 static uint64_t g_stream_expert_cache_layer_last_evictions[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
+
+enum { KN_W3B_WORDS = (DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT+63)/64 };
+static uint64_t kn_w3b_resident[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER][KN_W3B_WORDS];
+
+static inline void kn_w3b_insert(uint32_t layer, uint32_t expert) {
+    const uint64_t mask=UINT64_C(1)<<(expert&63u);
+    uint64_t *word=&kn_w3b_resident[layer][expert>>6];
+    if (*word&mask) abort();
+    *word |= mask;
+}
+static inline void kn_w3b_remove(uint32_t layer, uint32_t expert) {
+    const uint64_t mask=UINT64_C(1)<<(expert&63u);
+    uint64_t *word=&kn_w3b_resident[layer][expert>>6];
+    if (!(*word&mask)) abort();
+    *word &= ~mask;
+}
+static inline uint32_t kn_w3b_next(uint32_t layer, uint32_t start) {
+    if (start>=DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT)
+        return DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT;
+    uint32_t i=start>>6;
+    uint64_t bits=kn_w3b_resident[layer][i] & (UINT64_MAX<<(start&63u));
+    for (;;) {
+        if (bits) return i*64u+(uint32_t)__builtin_ctzll(bits);
+        if (++i>=KN_W3B_WORDS) return DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT;
+        bits=kn_w3b_resident[layer][i];
+    }
+}
+
 static uint64_t g_stream_expert_cache_layer_last_pread_bytes[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
 static double g_stream_expert_cache_layer_last_pread_ms[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
 static uint32_t
@@ -4755,6 +4783,57 @@ void ds4_gpu_set_streaming_expert_cache_budget(uint32_t experts) {
     }
     g_stream_expert_cache_budget_override = experts;
     ds4_gpu_stream_expert_cache_clear_all(1);
+}
+
+/* Lower the ceiling only before any resident slots exist; subsequently grow
+ * monotonically. Existing slabs, address tables, hotness and mlock caps survive. */
+int ds4_gpu_bench_cache_phase(uint32_t low, uint32_t high, bool initial) {
+    if (!g_ssd_streaming_mode || !low || low >= high ||
+        high > DS4_METAL_STREAM_EXPERT_CACHE_MAX_ENTRIES ||
+        g_stream_expert_cache_budget_override != (initial ? high : low) ||
+        (initial && (g_stream_expert_cache_entry_count ||
+                     g_stream_expert_cache_slab_total_slots)) ||
+        g_stream_expert_cache_mlock_budget_cap) return 0;
+    const double t0 = ds4_gpu_now_ms();
+    if (!ds4_gpu_synchronize()) return 0;
+    const uint32_t resident = g_stream_expert_cache_entry_count;
+    const uint32_t slots = g_stream_expert_cache_slab_total_slots;
+    g_stream_expert_cache_budget_override = initial ? low : high;
+    fprintf(stderr, "kn-phase-cache phase=%s low=%u high=%u effective=%u resident=%u slots=%u resize_ms=%.6f\n",
+            initial ? "initial" : "grow", low, high,
+            ds4_gpu_stream_expert_cache_configured_budget(), resident, slots,
+            ds4_gpu_now_ms() - t0);
+    return 1;
+}
+
+
+/* Called outside measured prefill/decode timers, not per victim scan. */
+static void kn_w3b_audit(const char *phase) {
+    uint32_t total=0;
+    for (uint32_t l=0;l<DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER;l++) {
+        uint32_t n=0;
+        for (uint32_t e=0;e<DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT;e++) {
+            const int bit=(int)((kn_w3b_resident[l][e>>6]>>(e&63u))&1u);
+            if (bit!=!!g_stream_expert_cache[l][e].valid) abort();
+            n+=(uint32_t)bit;
+        }
+        if (n!=g_stream_expert_cache_layer_count[l]) abort();
+        total+=n;
+    }
+    if (total!=g_stream_expert_cache_entry_count) abort();
+    fprintf(stderr,"kn-w3b-index phase=%s resident=%u\n",phase,total);
+}
+
+void ds4_gpu_bench_cache_stats(const char *phase) {
+    kn_w3b_audit(phase);
+    fprintf(stderr, "kn-cache-stats phase=%s budget=%u resident=%u slots=%u hits=%llu misses=%llu evictions=%llu pread_bytes=%llu mlock_failures=%llu\n",
+            phase, ds4_gpu_stream_expert_cache_configured_budget(),
+            g_stream_expert_cache_entry_count, g_stream_expert_cache_slab_total_slots,
+            (unsigned long long)g_stream_expert_cache_hits,
+            (unsigned long long)g_stream_expert_cache_misses,
+            (unsigned long long)g_stream_expert_cache_evictions,
+            (unsigned long long)g_stream_expert_cache_pread_bytes,
+            (unsigned long long)g_stream_expert_cache_mlock_failures);
 }
 
 void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes) {
@@ -13866,6 +13945,19 @@ static int ds4_gpu_stream_expert_pread_pool_enabled(void) {
 }
 
 static void *ds4_gpu_stream_expert_pread_pool_worker(void *arg) {
+    const char *kn_qos=getenv("DS4_KN_PREAD_QOS");
+    if (kn_qos) {
+        qos_class_t cls=!strcmp(kn_qos,"initiated")?QOS_CLASS_USER_INITIATED:
+                        !strcmp(kn_qos,"utility")?QOS_CLASS_UTILITY:QOS_CLASS_UNSPECIFIED;
+        if(cls==QOS_CLASS_UNSPECIFIED || pthread_set_qos_class_self_np(cls,0)!=0) {
+            fprintf(stderr,"kn-worker QoS configuration failed\n");abort();
+        }
+    }
+    qos_class_t kn_actual=QOS_CLASS_UNSPECIFIED;
+    int kn_relative=0;
+    if(pthread_get_qos_class_np(pthread_self(),&kn_actual,&kn_relative)!=0)abort();
+    fprintf(stderr,"kn-worker id=%u qos=%u relative=%d\n",(unsigned)(uintptr_t)arg,
+            (unsigned)kn_actual,kn_relative);
     const uint32_t worker_index = (uint32_t)(uintptr_t)arg;
     uint64_t seen_generation = 0;
 
@@ -13962,6 +14054,7 @@ static int ds4_gpu_stream_expert_pread_pool_init(uint32_t n_threads) {
     }
 
     g_stream_expert_pread_pool_initialized = 1;
+    fprintf(stderr,"kn-pool threads=%u\n",n_threads);
     return 1;
 }
 
@@ -15561,6 +15654,7 @@ static void ds4_gpu_stream_expert_cache_clear_entry_internal(
     e->down_inner = 0;
     e->inflight_seq = 0;
     e->slab_slot = 0;
+    kn_w3b_remove(layer,expert);
     e->valid = 0;
     e->slab_backed = 0;
 
@@ -15837,9 +15931,9 @@ retry:
     for (uint32_t layer = 0;
          layer < DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER;
          layer++) {
-        for (uint32_t expert = 0;
+        for (uint32_t expert = kn_w3b_next(layer,0);
              expert < DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT;
-             expert++) {
+             expert=kn_w3b_next(layer,expert+1)) {
             scan_entries++;
             ds4_gpu_stream_expert_cache_entry *e =
                 &g_stream_expert_cache[layer][expert];
@@ -15960,7 +16054,7 @@ static int ds4_gpu_stream_expert_cache_plan_reuse(
     const double t0 = timing ? ds4_gpu_now_ms() : 0.0;
     int inflight = 0;
     for (uint32_t layer = 0; layer < DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER; layer++) {
-        for (uint32_t expert = 0; expert < DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT; expert++) {
+        for (uint32_t expert = kn_w3b_next(layer,0); expert < DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT; expert=kn_w3b_next(layer,expert+1)) {
             const ds4_gpu_stream_expert_cache_entry *e = &g_stream_expert_cache[layer][expert];
             if (!ds4_gpu_stream_expert_cache_entry_reusable(e, gate_expert_bytes, down_expert_bytes)) continue;
             if (ds4_gpu_stream_expert_cache_entry_inflight(e)) { inflight = 1; continue; }
@@ -16071,9 +16165,9 @@ retry:
     for (uint32_t layer = 0;
          layer < DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER;
          layer++) {
-        for (uint32_t expert = 0;
+        for (uint32_t expert = kn_w3b_next(layer,0);
              expert < DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT;
-             expert++) {
+             expert=kn_w3b_next(layer,expert+1)) {
             scan_entries++;
             ds4_gpu_stream_expert_cache_entry *e =
                 &g_stream_expert_cache[layer][expert];
@@ -16685,6 +16779,7 @@ ds4_gpu_stream_expert_cache_install_loaded(
         e->slab_slot = 0;
     }
     e->valid = 1;
+    kn_w3b_insert(layer,expert);
     g_stream_expert_cache_layer_count[layer]++;
     if (g_stream_expert_cache_entry_count < UINT32_MAX) {
         g_stream_expert_cache_entry_count++;

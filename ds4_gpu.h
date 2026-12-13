@@ -383,6 +383,10 @@ static inline int ds4_gpu_device_is_m5_apple_silicon(void) { return 0; }
 static inline int ds4_gpu_device_is_m5_or_m6_apple_silicon(void) { return 0; }
 #endif
 void ds4_gpu_set_streaming_expert_cache_budget(uint32_t experts);
+#ifdef __APPLE__
+int ds4_gpu_bench_cache_phase(uint32_t low, uint32_t high, bool initial);
+void ds4_gpu_bench_cache_stats(const char *phase);
+#endif
 void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes);
 int ds4_gpu_qwen4_conv_stream_rows_tensor(
         ds4_gpu_tensor *x, ds4_gpu_tensor *hist_pool,

@@ -260,6 +260,9 @@ void ds4_engine_close(ds4_engine *e);
 void ds4_engine_summary(ds4_engine *e);
 int ds4_engine_vocab_size(ds4_engine *e);
 uint32_t ds4_engine_prefill_chunk(ds4_engine *e);
+/* Experimental single-frontier Qwen Metal SSD benchmark; not a server API. */
+int ds4_engine_bench_cache_phase(ds4_engine *e, uint64_t prefill_target, bool initial);
+void ds4_engine_bench_cache_stats(ds4_engine *e, const char *phase);
 int ds4_engine_power(ds4_engine *e);
 int ds4_engine_set_power(ds4_engine *e, int power_percent);
 const char *ds4_engine_model_name(ds4_engine *e);

@@ -55,6 +55,8 @@ typedef struct {
     uint32_t prefill_chunk;
     uint32_t ssd_streaming_cache_experts;
     uint64_t ssd_streaming_cache_bytes;
+    int phase_prefill_gib;
+    int phase_grow_after;
     uint32_t ssd_streaming_full_layers;
     uint32_t ssd_streaming_preload_experts;
     uint64_t simulate_used_memory_bytes;
@@ -346,6 +348,12 @@ static bench_config parse_options(int argc, char **argv) {
             }
             c.ssd_streaming_cache_experts = experts;
             c.ssd_streaming_cache_bytes = bytes;
+        } else if (!strcmp(arg, "--ssd-prefill-cache-gib")) {
+            c.phase_prefill_gib = parse_int(need_arg(&i, argc, argv, arg), arg);
+            if (c.phase_prefill_gib <= 0) exit(2);
+        } else if (!strcmp(arg, "--ssd-cache-grow-after")) {
+            c.phase_grow_after = parse_nonnegative_int(need_arg(&i, argc, argv, arg), arg);
+            if (c.phase_grow_after > 1) exit(2);
         } else if (!strcmp(arg, "--ssd-streaming-full-layers")) {
             int v = parse_nonnegative_int(need_arg(&i, argc, argv, arg), arg);
             c.ssd_streaming_full_layers = (uint32_t)v;
@@ -397,6 +405,15 @@ static bench_config parse_options(int argc, char **argv) {
         fprintf(stderr,
                 "ds4-bench: --dspark cannot be combined with "
                 "--teacher-forced-decode\n");
+        exit(2);
+    }
+    if ((c.phase_grow_after && !c.phase_prefill_gib) ||
+        (c.phase_prefill_gib && (!c.ssd_streaming || c.backend != DS4_BACKEND_METAL ||
+         !c.teacher_forced_decode || c.ctx_start != c.ctx_max ||
+         c.gen_tokens <= c.phase_grow_after || c.mtp_path ||
+         c.ssd_streaming_preload_experts || !c.ssd_streaming_cache_bytes ||
+         ((uint64_t)c.phase_prefill_gib << 30) >= c.ssd_streaming_cache_bytes))) {
+        fprintf(stderr, "ds4-bench: phase cache requires one Metal SSD teacher-forced frontier, explicit larger byte budget, no MTP/preload\n");
         exit(2);
     }
     if (c.ctx_start > c.ctx_max) {
@@ -771,6 +788,15 @@ int main(int argc, char **argv) {
         return 1;
     }
     maybe_warn_distributed_step_shape(&cfg, session);
+    const bool phase_metrics = cfg.phase_prefill_gib || getenv("KN_PHASE_CACHE_METRICS") != NULL;
+    const uint64_t phase_target = (uint64_t)cfg.phase_prefill_gib << 30;
+    if (cfg.phase_prefill_gib && ds4_engine_bench_cache_phase(engine, phase_target, true)) {
+        fprintf(stderr, "ds4-bench: phase-cache initial limit rejected\n");
+        ds4_session_free(session);
+        ds4_tokens_free(&prompt);
+        close_engine(engine, tp_leader);
+        return 1;
+    }
 
     FILE *out = stdout;
     if (cfg.csv_path) {
@@ -836,6 +862,7 @@ int main(int argc, char **argv) {
             break;
         }
         const double prefill_t1 = bench_now_sec();
+        if (phase_metrics) ds4_engine_bench_cache_stats(engine, "prefill");
         const double prefill_sec = prefill_t1 - prefill_t0;
         if (getenv("DS4_METAL_CB_TIMES"))
             fprintf(stderr, "ds4-bench: prefill window mono %.1f .. %.1f ms\n",
@@ -875,6 +902,7 @@ int main(int argc, char **argv) {
         }
 
         const double gen_t0 = bench_now_sec();
+        double phase_first_wall = 0.0, phase_first16_wall = 0.0;
         double gen_first_sec = 0.0;
         double gen_steady_sec = 0.0;
         int gen_first_tokens = 0;
@@ -900,6 +928,12 @@ int main(int argc, char **argv) {
         }
         bool generation_stop = false;
         while (gen_done < cfg.gen_tokens && !generation_stop) {
+            if (cfg.phase_prefill_gib && gen_done == cfg.phase_grow_after &&
+                ds4_engine_bench_cache_phase(engine, phase_target, false)) {
+                fprintf(stderr, "ds4-bench: phase-cache growth rejected\n");
+                rc = 1;
+                break;
+            }
             if (ds4_session_pos(session) + 1 >= ds4_session_ctx(session)) {
                 fprintf(stderr, "ds4-bench: generation would exceed allocated context at frontier %d\n", frontier);
                 rc = 1;
@@ -997,7 +1031,10 @@ int main(int argc, char **argv) {
                 gen_done++;
                 cycle_tokens++;
             }
+            if (phase_metrics && gen_done >= 16 && phase_first16_wall == 0.0)
+                phase_first16_wall = token_t1 - gen_t0;
             if (gen_first_tokens == 0) {
+                phase_first_wall = token_t1 - prefill_t0;
                 gen_first_sec = token_t1 - token_t0;
                 gen_first_tokens = cycle_tokens;
             } else {
@@ -1005,6 +1042,13 @@ int main(int argc, char **argv) {
             }
         }
         const double gen_t1 = bench_now_sec();
+        if (phase_metrics && !rc) {
+            ds4_engine_bench_cache_stats(engine, "decode");
+            fprintf(stderr, "kn-phase-metrics prefill_ms=%.6f first_step_wall_ms=%.6f decode_ms=%.6f first16_ms=%.6f end_to_end_ms=%.6f\n",
+                    prefill_sec * 1000.0, phase_first_wall * 1000.0,
+                    (gen_t1 - gen_t0) * 1000.0, phase_first16_wall * 1000.0,
+                    (gen_t1 - prefill_t0) * 1000.0);
+        }
         if (cfg.show_output && gen_token_buf && gen_token_count > 0) {
             fprintf(stderr, "ds4-bench: gen[ctx=%d] decoded text: \"", frontier);
             for (int i = 0; i < gen_token_count; i++) {

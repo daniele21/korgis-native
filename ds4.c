@@ -75641,6 +75641,34 @@ uint32_t ds4_engine_prefill_chunk(ds4_engine *e) {
     return e ? e->prefill_chunk : 0;
 }
 
+/* Single-session benchmark only: admission remains at the decode ceiling.
+ * Prefill target includes the same staging reservation as a static run. */
+int ds4_engine_bench_cache_phase(ds4_engine *e, uint64_t prefill_target, bool initial) {
+#ifdef DS4_HAS_QWEN4_METAL
+    uint64_t expert = 0;
+    if (!e || !ds4_model_is_qwen4() || e->backend != DS4_BACKEND_METAL ||
+        !e->ssd_streaming || e->ssd_streaming_preload_experts ||
+        !ds4_streaming_routed_expert_bytes(&e->weights, &expert) || !expert ||
+        prefill_target <= e->ssd_streaming_prefill_headroom_bytes) return 1;
+    const uint64_t low = (prefill_target - e->ssd_streaming_prefill_headroom_bytes) / expert;
+    const uint32_t high = e->ssd_streaming_cache_experts;
+    if (!low || low >= high || low > UINT32_MAX) return 1;
+    return ds4_gpu_bench_cache_phase((uint32_t)low, high, initial) ? 0 : 1;
+#else
+    (void)e; (void)prefill_target; (void)initial;
+    return 1;
+#endif
+}
+
+void ds4_engine_bench_cache_stats(ds4_engine *e, const char *phase) {
+#ifdef DS4_HAS_QWEN4_METAL
+    if (e && ds4_model_is_qwen4() && e->backend == DS4_BACKEND_METAL && e->ssd_streaming)
+        ds4_gpu_bench_cache_stats(phase);
+#else
+    (void)e; (void)phase;
+#endif
+}
+
 int ds4_engine_power(ds4_engine *e) {
     return e ? e->power_percent : 100;
 }
