@@ -130,3 +130,7 @@ The chronological checkpoints have moved to [EXECUTION-HISTORY.md](EXECUTION-HIS
 | P2 | KN-20 / KN-21 | quantization and MTP | DEFERRED pending separate quality protocol |
 
 All lanes on experiment/phase-aware-expert-cache, frozen base bcead18b6733f7a18f88660a659490a7e6e1738c. Build/run in isolated directories and serialize physical host use. P0 implementation commits 11c7422, 4d37130, dd7dbbb. Formal task dependency states above unchanged; these are bounded research activities, not gate closure. No production merge or default promotion. Wave 7–9 completed 118 physical runs, 34 canaries. Wave 9 recovery 0/2 actual changes; no continued controller tuning as P0. Read the protocol before running and record failures, not just successes.
+
+## Qwen4 HTTP capability lane (2026-12-13)
+
+KN-06/07/08 exploratory, branch `experiment/qwen4-http-capability`, base `7ca5feb34bdb9b0899ff05fd86fe70f8c92c96fa`. Owner: HTTP capability research (isolated launcher/docs; no frozen-source edits). Static 2 GiB bitmap + four Utility workers; [protocol](research/QWEN4-HTTP-CAPABILITY.md). Physical build, identity, free-generation and pressure gates pending. Phase-D per-request lifecycle remains blocked on a safe shrink/retention design. Formal gate states unchanged.
