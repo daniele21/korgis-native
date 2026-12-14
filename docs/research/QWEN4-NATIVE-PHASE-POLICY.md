@@ -21,3 +21,16 @@ Native source commit `87fb9970f369cd4044ea45205d4b6ff1099a49ae`; [hosted publica
 ## Direct Mac terminal validation (no CI runner)
 
 The owner requested direct terminal execution rather than a self-hosted GitHub Actions job. Use `scripts/run-qwen4-phase-local.py --model ... --build-dir ... --out ...` from the exact phase-policy source branch. This launcher rejects GitHub Actions, verifies the existing native build and model, runs the matched bitwise canaries and then the ABBA benchmark. `--canary-only` skips the timing arms. `--force` permits pressure warnings and swap growth only; critical/unknown pressure, native memory admission, model identity, the repository inference lock and native allocation errors remain enforced. No host-wide process termination or resource changes. The operator must stop other model inference before starting. Output is local, with a consolidated report.json; timing remains exploratory, not a physical performance qualification. No worker-count gate. Prior Mac build passed in run 49168692155; model parity is not yet established.
+
+## Physical exploratory evidence — 2026-12-14
+
+[Run 49314680391](https://github.com/daniele21/local-runner-infra/actions/runs/49314680391) completed on the physical M6 from source `a0051ba09e01de8b356e84cd41571b422e139673`, reusing the verified Metal build from run 49168692155. Both 512-prompt/16-decode teacher-forced canaries matched all 16 decode hashes and frontier logits SHA-256 `15ebe4ec961346cdfb2f682ec624d6ba05ae4421709e01a54040cbb61c8b21de`. All three cold-grow executions observed initial 94 slots capacity with zero resident/allocated slots, then 701 capacity with 94 retained resident/allocated slots. All static executions had no transitions. Four ABBA timing cases (512 prompt, 256 decode, ctx allocation 4096):
+
+| Arm | Prefill tok/s | Decode tok/s | First eval ms | Steady decode tok/s |
+|---|---:|---:|---:|---:|
+| p1 static | 72.61 | 14.03 | 104.261 | 14.05 |
+| p1 cold-grow | 59.61 | 12.96 | 123.361 | 12.99 |
+| p2 cold-grow | 74.58 | 13.24 | 89.712 | 13.25 |
+| p2 static | 65.10 | 13.04 | 141.955 | 13.08 |
+
+Exploratory only: memory pressure warning observed, peak swap 22013083648 bytes (~20.50 GiB), peak concurrent CI workers 2. Means 68.855 vs 67.095 prefill, 13.535 vs 13.10 decode; no performance promotion. The engine-lifetime transition and bounded teacher-forced bitwise canary are verified on real model; HTTP/free-generation/session reuse and strict normal-pressure timing remain open. Owner requested future physical execution directly from the Mac terminal, not the central CI job. Do not equate that change of launch context with a guaranteed increase in physical memory; measure host conditions.
