@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""KN-08/17/22: local historical/current/context discrimination; no CI inference."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import statistics
+import subprocess
+import time
+import qwen4_engine as engine
+
+local=engine.load_module("phase_local","scripts/run-qwen4-phase-local.py")
+base=engine.load_module("baseline","scripts/run-local-baseline.py")
+ARMS=("historical-2048","native-2048","native-4096")
+ORDERS=(ARMS,ARMS[1:]+ARMS[:1],ARMS[2:]+ARMS[:2])
+EXPECTED="15ebe4ec961346cdfb2f682ec624d6ba05ae4421709e01a54040cbb61c8b21de"
+
+def signature(st):
+    return {k:getattr(st,k) for k in ("st_dev","st_ino","st_size","st_mtime_ns","st_ctime_ns")}
+
+def unchanged(path,identity):
+    if signature(path.stat())!=identity:
+        raise RuntimeError("model identity changed during campaign")
+
+def verify_model(path,guard,initial):
+    identity=signature(path.stat())
+    if identity["st_size"]!=engine.PROFILE["model"]["bytes"]:
+        raise RuntimeError("incorrect model bytes")
+    start=time.monotonic();h=hashlib.sha256();n=0;last=start
+    with path.open("rb") as f:
+        if signature(os.fstat(f.fileno()))!=identity: raise RuntimeError("model opened changed")
+        for chunk in iter(lambda:f.read(1024*1024),b""):
+            h.update(chunk);n+=len(chunk)
+            if time.monotonic()-last>=1:
+                guard(initial);last=time.monotonic()
+        if signature(os.fstat(f.fileno()))!=identity: raise RuntimeError("model changed during digest")
+    unchanged(path,identity);guard(initial)
+    if h.hexdigest()!=engine.PROFILE["model"]["sha256"]: raise RuntimeError("model digest mismatch")
+    return identity,{"sha256":h.hexdigest(),"logical_bytes_hashed":n,"seconds":time.monotonic()-start}
+
+def vm_delta(before,after):
+    a,b=before.get("vm_stat"),after.get("vm_stat")
+    if not a or not b: return None
+    def parse(s):
+        size=re.search(r"page size of (\d+) bytes",s)
+        rows={k:int(v) for k,v in re.findall(r"^([^:\n]+):\s+(\d+)\.$",s,re.M)}
+        return int(size[1]) if size else None,rows
+    size,x=parse(a);size2,y=parse(b)
+    if not size or size!=size2:return None
+    return {k:(y[k]-x[k])*size for k in ("Compressions","Decompressions","Swapins","Swapouts","Pageins","Pageouts")
+            if k in x and k in y and y[k]>=x[k]}
+
+def historical_build(out,summary):
+    # Reuse the actual historical baseline candidate where its receipt survives.
+    p0=engine.load_module("historical_p0","scripts/run-m6-p0.py")
+    if summary:
+        doc=json.loads(summary.read_text())
+        if doc.get("mode")!="baseline" or doc.get("status")!="measurements_complete_review_required" or doc.get("parity")!="bitwise_pass":
+            raise RuntimeError("historical summary not a completed P0 baseline")
+        receipt=doc["candidate_build"]
+        source=summary.parent/"native-build/source"
+        if engine.digest(source/"ds4-bench")!=receipt["binary_sha256"]:raise RuntimeError("historical binary hash mismatch")
+        if any(engine.digest(source/k)!=v for k,v in receipt["source_sha256"].items()):
+            raise RuntimeError("historical source receipt mismatch")
+        if any(receipt["source_sha256"].get(k)!=v for k,v in p0.WAVE8.items()):
+            raise RuntimeError("historical Wave8 source identity mismatch")
+        return source,{"kind":"receipt_verified_historical_binary",**receipt},p0
+    # Reproduce the exact documented P0 baseline builder, not the frozen DS4 arm.
+    old=p0.b.modify
+    def patch(source,indexed,profile):
+        old(source,indexed,profile)
+        return p0.modify(source,"baseline",None)
+    try:
+        p0.b.modify=patch
+        source,receipt=p0.b.build(out/"historical-build",True,False)
+    finally:
+        p0.b.modify=old
+    if any(receipt["source_sha256"].get(k)!=v for k,v in p0.WAVE8.items()):
+        raise RuntimeError("reconstructed Wave8 source identity mismatch")
+    return source,{"kind":"reconstructed_historical_candidate",**receipt},p0
+
+def comparison(runs,a,b):
+    pairs=[]
+    for i in range(1,4):
+        x=runs[f"p{i}-{a}"];y=runs[f"p{i}-{b}"]
+        pairs.append({"pair":i,"decode_ratio":y["metrics"]["gen_tps"]/x["metrics"]["gen_tps"],
+                      "prefill_ratio":y["metrics"]["prefill_tps"]/x["metrics"]["prefill_tps"],
+                      "estimated_total_ratio":y["estimated_seconds"]/x["estimated_seconds"]})
+    return {"control":a,"candidate":b,"pairs":pairs,
+            "median_ratios":{k:statistics.median(p[k] for p in pairs) for k in ("decode_ratio","prefill_ratio","estimated_total_ratio")}}
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--model",type=Path);p.add_argument("--build-dir",type=Path)
+    p.add_argument("--out",type=Path);p.add_argument("--historical-summary",type=Path)
+    p.add_argument("--force",action="store_true",help="Exploratory warning override, never critical pressure")
+    p.add_argument("--self-test",action="store_true")
+    args=p.parse_args()
+    if args.self_test:return self_test()
+    if not(args.model and args.build_dir and args.out):p.error("model, build-dir, out required")
+    if os.environ.get("GITHUB_ACTIONS","").lower()=="true":raise RuntimeError("physical run must be direct terminal")
+    engine.host_check();os.umask(0o077)
+    model=args.model.resolve();out=args.out.resolve();out.mkdir(parents=True,exist_ok=False)
+    state={"status":"running","qualification":False,"memory_policy":"warning_override_exploratory" if args.force else "strict",
+           "source_revision":engine.git("rev-parse","HEAD").decode().strip(),"orders":ORDERS,
+           "historical_reference_tps":20.09333,"cases":{},
+           "limitations":["host-wide VM counters, not process attribution","no global page-cache flush",
+             "new process per case; OS cache not controlled","historical reconstruction is not original binary unless receipt reused",
+             "context 2048 diagnostic only; not a new supported profile"]}
+    def save():
+        (out/"report.json").write_text(json.dumps(state,indent=2,allow_nan=False)+"\n")
+    save()
+    def stage(name):
+        state["stage"]=name;save();print("KN_REGRESSION_STAGE="+name,flush=True)
+    def cancel(signum,frame):raise KeyboardInterrupt("local termination")
+    signal.signal(signal.SIGTERM,cancel)
+    guard=local.observed_guard(base,args.force,out/"host-journal.jsonl")
+    try:
+        with engine.exclusive():
+            stage("preflight");state["host_before"]=local.snapshot(base);save()
+            guard(state["host_before"]["memory"])
+            native,state["native_build"]=engine.verify_build(args.build_dir);save()
+            stage("historical_build")
+            hist,state["historical_build"],p0=historical_build(out,args.historical_summary)
+            fixture=hist/"speed-bench/promessi_sposi.txt"
+            fixture_hash=engine.digest(fixture)
+            if fixture_hash!=p0.w.EXPECTED_FIXTURE or fixture_hash!=engine.digest(native/"speed-bench/promessi_sposi.txt"):
+                raise RuntimeError("historical/current prompt identity mismatch")
+            state["fixture_sha256"]=fixture_hash;save()
+            stage("verify_model_once")
+            initial=base.host();guard(initial)
+            identity,state["model_verification"]=verify_model(model,guard,initial);save()
+            def case(name,arm,tokens,diagnostic):
+                stage(name);engine.busy();unchanged(model,identity)
+                dest=out/name;dest.mkdir()
+                historical=arm=="historical-2048"
+                src=hist if historical else native
+                context=4096 if arm=="native-4096" else 2048
+                env=engine.profile_env("static" if historical else "cold-grow")
+                if historical:
+                    env.pop("DS4_KN_QWEN4_CACHE_POLICY",None)
+                    env.update(p0.fixed(False));env["KN_PHASE_CACHE_METRICS"]="1"
+                cmd=["/usr/bin/time","-l",str(src/"ds4-bench"),*engine.profile_flags(model),
+                     "--prompt-file",str(fixture),"--ctx-start","512","--ctx-max","512",
+                     "--ctx-alloc",str(context),"--gen-tokens",str(tokens),"--teacher-forced-decode",
+                     "--csv",str(dest/"native.csv")]
+                if historical:cmd+=["--ssd-prefill-cache-gib","1","--ssd-cache-grow-after","1"]
+                if diagnostic:
+                    (dest/"logits").mkdir()
+                    cmd+=["--dump-frontier-logits-dir",str(dest/"logits")]
+                    env["DS4_BENCH_DECODE_LOGITS_HASH"]="1"
+                # No per-case GGUF content hash. Identity checked before/after every process.
+                before=local.snapshot(base);samples=[];proc=None;start=time.monotonic()
+                base.write_json(dest/"config.json",{"arm":arm,"ctx_alloc":context,"tokens":tokens,"diagnostic":diagnostic})
+                try:
+                    guard(before["memory"],samples)
+                    with (dest/"native.log").open("w") as log:
+                        proc=subprocess.Popen(cmd,cwd=src,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+                        while proc.poll() is None:
+                            guard(before["memory"],samples)
+                            if time.monotonic()-start>600:raise RuntimeError("native timeout")
+                            time.sleep(.5)
+                        guard(before["memory"],samples)
+                        if proc.returncode:raise RuntimeError("native exit "+str(proc.returncode))
+                finally:
+                    if proc is not None and proc.poll() is None:base.stop(proc)
+                    base.write_json(dest/"host-samples.json",samples)
+                    after=local.snapshot(base)
+                    base.write_json(dest/"host-boundaries.json",{"before":before,"after":after})
+                unchanged(model,identity)
+                raw=(dest/"native.log").read_text(errors="replace")
+                if any(x in raw for x in ("could not mlock all buffers","pread pool thread creation failed","pread thread creation failed")):
+                    raise RuntimeError("native allocation or worker fallback")
+                plans=base.parse_cache_plans(raw)
+                if not plans or plans[-1]["cache_experts"]!=701:raise RuntimeError("cache admission mismatch")
+                audit=local.worker_observation(raw)
+                if audit["status"]!="pass":raise RuntimeError("actual worker audit failed")
+                cache=engine.audit_cache_policy(raw,"cold-grow",require_growth=True)
+                m=base.parse_csv(dest/"native.csv",512,tokens)
+                result={"arm":arm,"context":context,"tokens":tokens,"diagnostic":diagnostic,"metrics":m,
+                        "estimated_seconds":512/m["prefill_tps"]+tokens/m["gen_tps"],
+                        "wall_seconds":time.monotonic()-start,"worker_audit":audit,
+                        "cache":cache,"effective_cache":plans[-1],
+                        "memory":{"pressure_levels":sorted({h["pressure_level"] for h in samples}),
+                          "swap_peak_bytes":max(h["swap_used_bytes"] for h in samples),
+                          "swap_growth_bytes":max(h["swap_used_bytes"] for h in samples)-before["memory"]["swap_used_bytes"],
+                          "vm_delta_logical_bytes":vm_delta(before,after)},
+                        "time_l":{}}
+                for key,label in (("peak_rss_bytes","maximum resident set size"),("peak_footprint_bytes","peak memory footprint")):
+                    v=re.findall(r"^\s*(\d+)\s+"+label+r"\s*$",raw,re.M)
+                    result["time_l"][key]=int(v[-1]) if v else None
+                if historical:
+                    evidence=p0.phase.analyze(raw,"D",tokens)
+                    result["historical_decode_delta"]=evidence["decode_delta"]
+                if diagnostic:
+                    hashes=re.findall(r"decode-hash frontier=(\d+) step=(\d+) ([0-9a-f]{16})",raw)
+                    if [(int(x),int(y)) for x,y,_ in hashes]!=[(512,i) for i in range(tokens)]:
+                        raise RuntimeError("incomplete diagnostic hash sequence")
+                    doc=json.loads((dest/"logits/frontier_000512.logits.json").read_text())
+                    if doc["frontier_tokens"]!=512 or len(doc["logits"])!=248320:raise RuntimeError("frontier shape mismatch")
+                    result["hashes"]=[h for _,_,h in hashes]
+                    result["frontier_sha256"]=hashlib.sha256(json.dumps(doc["logits"],separators=(",",":")).encode()).hexdigest()
+                state["cases"][name]=result;save()
+                base.write_json(dest/"result.json",result)
+                print("KN_REGRESSION_CASE="+json.dumps({"name":name,**result}),flush=True)
+            for arm in ARMS:case("canary-"+arm,arm,16,True)
+            ref=state["cases"]["canary-historical-2048"]
+            for arm in ARMS:
+                r=state["cases"]["canary-"+arm]
+                if r["hashes"]!=ref["hashes"] or r["frontier_sha256"]!=ref["frontier_sha256"] or r["frontier_sha256"]!=EXPECTED:
+                    raise RuntimeError("historical/current/context bitwise parity failed: "+arm)
+            state["bitwise_canary"]="pass";save()
+            for i,order in enumerate(ORDERS,1):
+                for arm in order:case(f"p{i}-{arm}",arm,256,False)
+            state["comparisons"]={"integration":comparison(state["cases"],ARMS[0],ARMS[1]),
+                                  "context":comparison(state["cases"],ARMS[1],ARMS[2])}
+            state["status"]="exploratory_complete_review_required" if args.force else "strict_complete_review_required"
+            state["stage"]="done"
+    except BaseException as exc:
+        state.update(status="stopped",error=str(exc),error_type=type(exc).__name__);raise
+    finally:
+        try:
+            state["host_after"]=local.snapshot(base)
+            if "host_before" in state:state["host_vm_delta_logical_bytes"]=vm_delta(state["host_before"],state["host_after"])
+        except Exception as exc:state["host_after_error"]=str(exc)
+        save();print("KN_REGRESSION_REPORT="+str(out/"report.json"),flush=True)
+
+def self_test():
+    assert all(set(order)==set(ARMS) for order in ORDERS)
+    for i in range(3):assert len({order[i] for order in ORDERS})==3
+    a={"vm_stat":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nCompressions: 10.\nSwapins: 7."}
+    b={"vm_stat":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nCompressions: 12.\nSwapins: 8."}
+    assert vm_delta(a,b)=={"Compressions":32768,"Swapins":16384}
+    runs={f"p{i}-{arm}":{"metrics":{"gen_tps":10 if arm==ARMS[0] else 20,"prefill_tps":30},"estimated_seconds":10}
+          for i in range(1,4) for arm in ARMS}
+    assert comparison(runs,ARMS[0],ARMS[1])["median_ratios"]["decode_ratio"]==2
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        f=Path(td)/"test";f.write_bytes(b"a");identity=signature(f.stat());unchanged(f,identity)
+        f.write_bytes(b"bb")
+        try:unchanged(f,identity)
+        except RuntimeError:pass
+        else:raise AssertionError("changed file admitted")
+    print("KN_REGRESSION_LOCAL_SELFTEST=PASS")
+
+if __name__=="__main__":main()
