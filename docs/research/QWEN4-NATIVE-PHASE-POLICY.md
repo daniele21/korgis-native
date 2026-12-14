@@ -17,3 +17,7 @@ KN-13/14/17 exploratory; static integration base `3d9f827faed40abd193804c6cc1eed
 ## Implementation checkpoint
 
 Native source commit `87fb9970f369cd4044ea45205d4b6ff1099a49ae`; [hosted publication/test run 49097228515](https://github.com/daniele21/korgis-native/actions/runs/49097228515) PASS: C policy state machine, Python helper tests, exact source hashes. These are not a native Metal compile or inference qualification. Temporary source-publishing workflow and edit recipe retired after publication. No patching at build or runtime.
+
+## Direct Mac terminal validation (no CI runner)
+
+The owner requested direct terminal execution rather than a self-hosted GitHub Actions job. Use `scripts/run-qwen4-phase-local.py --model ... --build-dir ... --out ...` from the exact phase-policy source branch. This launcher rejects GitHub Actions, verifies the existing native build and model, runs the matched bitwise canaries and then the ABBA benchmark. `--canary-only` skips the timing arms. `--force` permits pressure warnings and swap growth only; critical/unknown pressure, native memory admission, model identity, the repository inference lock and native allocation errors remain enforced. No host-wide process termination or resource changes. The operator must stop other model inference before starting. Output is local, with a consolidated report.json; timing remains exploratory, not a physical performance qualification. No worker-count gate. Prior Mac build passed in run 49168692155; model parity is not yet established.
