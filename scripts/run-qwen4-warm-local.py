@@ -111,7 +111,20 @@ def decode_log(raw,completion):
             "native_decode_seconds":float(matches[-1][2])}
 
 def port_free(port):
-    with socket.socket() as sock:sock.bind(("127.0.0.1",port))
+    # Native listener also sets SO_REUSEADDR; allow closed connection TIME_WAIT
+    # without treating an actual listening service as an available port.
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        if probe.connect_ex(("127.0.0.1",port))==0:
+            raise RuntimeError("loopback port already has a listener")
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        sock.bind(("127.0.0.1",port))
+
+def memory_summary(samples,initial):
+    return {"pressure_levels":sorted({h["pressure_level"] for h in samples}),
+            "swap_peak_bytes":max((h["swap_used_bytes"] for h in samples),default=initial["swap_used_bytes"]),
+            "swap_start_bytes":initial["swap_used_bytes"]}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -194,7 +207,7 @@ def main():
                                    {"role":"user","content":"Now add 8 to that answer. Return the number only."}];budget=32
                             stage(policy+"-"+name)
                             regression.unchanged(model,identity)
-                            before=local.snapshot(base);offset=logpath.stat().st_size
+                            before=local.snapshot(base);offset=logpath.stat().st_size;sample_start=len(samples)
                             result=guarded_request(args.port,messages,budget,check)
                             # Wait for the post-response native completion log before issuing next request.
                             final_log=None
@@ -209,7 +222,10 @@ def main():
                             after=local.snapshot(base)
                             content=result.pop("content")
                             if name=="B-warm":b_reply=content
+                            expected={"B-independent":"42","B-warm":"42","B-continuation":"50"}.get(name)
+                            if expected is not None:result["arithmetic_smoke_pass"]=content.strip()==expected
                             (dest/(name+".txt")).write_text(content)
+                            result["memory"]=memory_summary(samples[sample_start:],before["memory"])
                             result["native_decode"]=decode_log(final_log,result["completion_tokens"])
                             result["host_vm_delta_logical_bytes"]=regression.vm_delta(before,after)
                             result["cache_policy_audit"]=log_audit(logpath.read_text(errors="replace"),policy,policy=="cold-grow")
@@ -231,6 +247,7 @@ def main():
                     arm["after"]=local.snapshot(base)
                     arm["host_vm_delta_logical_bytes"]=regression.vm_delta(arm["before"],arm["after"])
                     arm["host_samples_count"]=len(samples)
+                    arm["memory"]=memory_summary(samples,baseline)
                     base.write_json(dest/"host-samples.json",samples)
                     save()
                 port_free(args.port)
@@ -264,6 +281,12 @@ def self_test():
     assert payload(A,96)["temperature"]==0 and payload(A,96)["chat_template_kwargs"]["enable_thinking"] is False
     assert decode_log("ds4-server: chat ctx=100..102 gen=2 decoding chunk=5.00 t/s avg=6.00 t/s 0.333s",2)["native_decode_tps"]==6
     assert decode_log("",2) is None
+    assert memory_summary([{"pressure_level":2,"swap_used_bytes":12}],{"swap_used_bytes":10})=={"pressure_levels":[2],"swap_peak_bytes":12,"swap_start_bytes":10}
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0));sock.listen(1);port=sock.getsockname()[1]
+        try:port_free(port)
+        except RuntimeError:pass
+        else:raise AssertionError("existing listener admitted")
     print("KN_WARM_LOCAL_SELFTEST=PASS")
 
 if __name__=="__main__":main()
