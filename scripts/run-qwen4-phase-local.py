@@ -35,17 +35,21 @@ def snapshot(base):
             "vm_stat":command("/usr/bin/vm_stat"),"thermal":command("/usr/bin/pmset","-g","therm"),
             "macos":command("/usr/bin/sw_vers","-productVersion")}
 
-def observed_guard(base, force, journal=None):
+def observed_guard(base, force, journal=None, pressure_gate=None):
     def guard(initial, samples=None):
         h={**base.host(),"time_unix":time.time(),"loadavg":list(os.getloadavg())}
         level=h["pressure_level"]
         swap=h["swap_used_bytes"]
         if journal is not None:
             with journal.open("a") as f: f.write(json.dumps(h)+"\n")
-        if level not in (1,2) or not isinstance(swap,int) or swap<0:
+        valid_swap=isinstance(swap,int) and not isinstance(swap,bool) and swap>=0
+        allowed_critical=(pressure_gate(h) if pressure_gate is not None
+                          and level in (1,2,4) and valid_swap else False)
+        if not valid_swap or (level not in (1,2) and not (level==4 and force and allowed_critical)):
             if samples is not None: samples.append(h)
             raise RuntimeError("critical/unknown memory observation: "+str(h))
         warnings=[]
+        if level==4: warnings.append("bounded critical-pressure observation")
         if level==2: warnings.append("memory pressure warning")
         if swap-initial["swap_used_bytes"]>base.SWAP_LIMIT:
             warnings.append("swap growth exceeds 64 MiB")

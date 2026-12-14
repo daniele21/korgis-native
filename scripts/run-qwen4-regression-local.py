@@ -18,6 +18,46 @@ ARMS=("historical-2048","native-2048","native-4096")
 ORDERS=(ARMS,ARMS[1:]+ARMS[:1],ARMS[2:]+ARMS[:2])
 EXPECTED="15ebe4ec961346cdfb2f682ec624d6ba05ae4421709e01a54040cbb61c8b21de"
 
+class CriticalWindow:
+    """One bounded observation of transient critical pressure, only in a live child."""
+    MAX_SWAP_GROWTH=1<<30
+    def __init__(self,seconds,events,notify,clock=time.monotonic):
+        self.seconds=seconds
+        self.events=events
+        self.notify=notify
+        self.clock=clock
+        self.active=None
+        self.started=None
+
+    def observe(self,h,stage,running=True):
+        level=h["pressure_level"];now=self.clock()
+        if self.active is None:
+            if level!=4:return False
+            if not running or not self.seconds or self.events:return False
+            self.started=now
+            self.active={"stage":stage,"status":"observing","started_unix":h["time_unix"],
+                         "swap_at_entry_bytes":h["swap_used_bytes"],"peak_swap_bytes":h["swap_used_bytes"],
+                         "elapsed_seconds":0}
+            self.events.append(self.active);self.notify()
+        event=self.active
+        elapsed=now-self.started
+        event["elapsed_seconds"]=elapsed
+        event["peak_swap_bytes"]=max(event["peak_swap_bytes"],h["swap_used_bytes"])
+        if elapsed>=self.seconds or event["peak_swap_bytes"]-event["swap_at_entry_bytes"]>=self.MAX_SWAP_GROWTH:
+            event["status"]="limit_reached";self.active=None;self.notify()
+            raise RuntimeError("bounded critical-pressure observation exhausted")
+        if level in (1,2):
+            event["status"]="recovered_while_running" if running else "recovered_after_exit"
+            event["recovered_level"]=level
+            self.active=None;self.notify();return False
+        return level==4 and running
+
+    def finish(self):
+        if self.active is not None:
+            self.active["status"]="stopped_without_observed_recovery"
+            self.active["elapsed_seconds"]=self.clock()-self.started
+            self.active=None;self.notify()
+
 def signature(st):
     return {k:getattr(st,k) for k in ("st_dev","st_ino","st_size","st_mtime_ns","st_ctime_ns")}
 
@@ -96,10 +136,13 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model",type=Path);p.add_argument("--build-dir",type=Path)
     p.add_argument("--out",type=Path);p.add_argument("--historical-summary",type=Path)
-    p.add_argument("--force",action="store_true",help="Exploratory warning override, never critical pressure")
+    p.add_argument("--force",action="store_true",help="Exploratory warning override; critical stops unless bounded observation requested")
+    p.add_argument("--critical-grace-seconds",type=int,choices=range(1,11),default=0,
+                   help="With --force, observe one critical episode in an already running child for at most 10 seconds")
     p.add_argument("--self-test",action="store_true")
     args=p.parse_args()
     if args.self_test:return self_test()
+    if args.critical_grace_seconds and not args.force:p.error("critical observation requires --force")
     if not(args.model and args.build_dir and args.out):p.error("model, build-dir, out required")
     if os.environ.get("GITHUB_ACTIONS","").lower()=="true":raise RuntimeError("physical run must be direct terminal")
     engine.host_check();os.umask(0o077)
@@ -107,6 +150,8 @@ def main():
     state={"status":"running","qualification":False,"memory_policy":"warning_override_exploratory" if args.force else "strict",
            "source_revision":engine.git("rev-parse","HEAD").decode().strip(),"orders":ORDERS,
            "historical_reference_tps":20.09333,"cases":{},
+           "critical_observation":{"limit_seconds":args.critical_grace_seconds,
+                                   "max_swap_growth_bytes":CriticalWindow.MAX_SWAP_GROWTH,"events":[]},
            "limitations":["host-wide VM counters, not process attribution","no global page-cache flush",
              "new process per case; OS cache not controlled","historical reconstruction is not original binary unless receipt reused",
              "context 2048 diagnostic only; not a new supported profile"]}
@@ -118,6 +163,12 @@ def main():
     def cancel(signum,frame):raise KeyboardInterrupt("local termination")
     signal.signal(signal.SIGTERM,cancel)
     guard=local.observed_guard(base,args.force,out/"host-journal.jsonl")
+    def notify():
+        save()
+        print("KN_CRITICAL_OBSERVATION="+json.dumps(state["critical_observation"]),flush=True)
+    window=CriticalWindow(args.critical_grace_seconds,state["critical_observation"]["events"],notify)
+    running_guard=local.observed_guard(base,args.force,out/"host-journal.jsonl",
+                                      pressure_gate=lambda h:window.observe(h,state["stage"]))
     try:
         with engine.exclusive():
             stage("preflight");state["host_before"]=local.snapshot(base);save()
@@ -160,13 +211,15 @@ def main():
                     with (dest/"native.log").open("w") as log:
                         proc=subprocess.Popen(cmd,cwd=src,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
                         while proc.poll() is None:
-                            guard(before["memory"],samples)
+                            running_guard(before["memory"],samples)
                             if time.monotonic()-start>600:raise RuntimeError("native timeout")
                             time.sleep(.5)
-                        guard(before["memory"],samples)
+                        post=guard(before["memory"],samples)
+                        window.observe(post,name,running=False)
                         if proc.returncode:raise RuntimeError("native exit "+str(proc.returncode))
                 finally:
                     if proc is not None and proc.poll() is None:base.stop(proc)
+                    window.finish()
                     base.write_json(dest/"host-samples.json",samples)
                     after=local.snapshot(base)
                     base.write_json(dest/"host-boundaries.json",{"before":before,"after":after})
@@ -244,6 +297,25 @@ def self_test():
         try:unchanged(f,identity)
         except RuntimeError:pass
         else:raise AssertionError("changed file admitted")
+    now=[0.0]
+    def obs(level,swap=0):return {"pressure_level":level,"swap_used_bytes":swap,"time_unix":now[0]}
+    events=[]
+    window=CriticalWindow(10,events,lambda:None,lambda:now[0])
+    assert not window.observe(obs(4),"preflight",running=False)
+    assert window.observe(obs(4),"canary")
+    now[0]=3;assert not window.observe(obs(2),"canary")
+    assert events[0]["status"]=="recovered_while_running"
+    assert not window.observe(obs(4),"canary2")
+    for end,swap in ((10,0),(1,1<<30)):
+        now[0]=0;events=[]
+        window=CriticalWindow(10,events,lambda:None,lambda:now[0])
+        assert window.observe(obs(4),"case")
+        now[0]=end
+        try:window.observe(obs(4,swap),"case")
+        except RuntimeError:pass
+        else:raise AssertionError("critical window limit ignored")
+        assert events[0]["status"]=="limit_reached"
+    assert not CriticalWindow(0,[],lambda:None).observe(obs(4),"case")
     print("KN_REGRESSION_LOCAL_SELFTEST=PASS")
 
 if __name__=="__main__":main()
