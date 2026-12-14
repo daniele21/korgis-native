@@ -25,6 +25,8 @@ jobs:
           python3 scripts/run-qwen4-phase-local.py --self-test
           python3 -m py_compile scripts/run-qwen4-regression-local.py
           python3 scripts/run-qwen4-regression-local.py --self-test
+          python3 -m py_compile scripts/run-qwen4-warm-local.py
+          python3 scripts/run-qwen4-warm-local.py --self-test
       - name: C core syntax checks (not Metal qualification)
         run: |
           cc -std=c99 -D_GNU_SOURCE -DDS4_NO_GPU -fsyntax-only ds4.c

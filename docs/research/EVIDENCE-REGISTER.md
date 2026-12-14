@@ -28,3 +28,5 @@ Cache D standard 256-token decode 61903 hits, 20017 misses, 19410 evictions, 354
 
 ## Decision backlog
 P0-6A real-weight GEMV/reference-read comparison implemented, awaiting physical qualification; output head specialization, synchronization audit, hotspot-guided projection kernels, cache lifecycle and long decode remain open. P1 loader and process policy, output projection; P2 quantization/MTP with separate quality gates. See [P0 plan](P0-QUALIFICATION.md).
+
+- [Persistent engine / warm HTTP pilot](QWEN4-PERSISTENT-ENGINE.md) — December 14 historical/native/context discriminator results and next local HTTP experiment (not qualified).
