@@ -131,9 +131,14 @@ def main():
     p.add_argument("--model",type=Path);p.add_argument("--build-dir",type=Path);p.add_argument("--out",type=Path)
     p.add_argument("--port",type=int,default=8081);p.add_argument("--force",action="store_true")
     p.add_argument("--reverse",action="store_true",help="Repeat pilot in opposite policy order")
+    p.add_argument("--hash-mode",choices=("nocache","buffered"),default="nocache",
+                   help="Verify model once using per-descriptor F_NOCACHE (default) or buffered read")
+    p.add_argument("--critical-grace-seconds",type=int,choices=range(1,11),default=0,
+                   help="With --force, observe one bounded critical episode during server startup only")
     p.add_argument("--self-test",action="store_true")
     args=p.parse_args()
     if args.self_test:return self_test()
+    if args.critical_grace_seconds and not args.force:p.error("critical startup observation requires --force")
     if not(args.model and args.build_dir and args.out) or not 1024<=args.port<=65535:p.error("model, build-dir, out and valid port required")
     if os.environ.get("GITHUB_ACTIONS","").lower()=="true":raise RuntimeError("run directly in Mac terminal")
     engine.host_check();os.umask(0o077)
@@ -143,6 +148,9 @@ def main():
     report={"status":"running","qualification":False,"context":4096,"policy_order":order,
             "source_revision":engine.git("rev-parse","HEAD").decode().strip(),
             "memory_policy":"warning_override_exploratory" if args.force else "strict",
+            "hash_mode":args.hash_mode,
+            "critical_startup_observation":{"limit_seconds":args.critical_grace_seconds,
+                "max_swap_growth_bytes":regression.CriticalWindow.MAX_SWAP_GROWTH,"events":[]},
             "arms":{},"limitations":["one process per policy, five sequential requests, not a throughput qualification",
              "OS cache not controlled; no disk KV cache configured; cached tokens are live prefix usage, not expert hits",
              "expert residency counters unavailable in existing HTTP binary; do not attribute warm speedup to expert cache alone",
@@ -156,6 +164,12 @@ def main():
     signal.signal(signal.SIGTERM,terminate)
     save()
     guard=local.observed_guard(base,args.force,out/"host-journal.jsonl")
+    def notify():
+        save();print("KN_WARM_CRITICAL_STARTUP="+json.dumps(report["critical_startup_observation"]),flush=True)
+    window=regression.CriticalWindow(args.critical_grace_seconds,
+                    report["critical_startup_observation"]["events"],notify)
+    startup_guard=local.observed_guard(base,args.force,out/"host-journal.jsonl",
+                    pressure_gate=lambda h:window.observe(h,report["stage"]))
     try:
         with engine.exclusive():
             stage("preflight");report["host_before"]=local.snapshot(base)
@@ -163,7 +177,16 @@ def main():
             source,report["build"]=engine.verify_build(args.build_dir);save()
             port_free(args.port)
             stage("verify_model_once")
-            identity,report["model_verification"]=regression.verify_model(model,guard,initial);save()
+            hash_before=local.snapshot(base);hash_samples=[]
+            report["hash_host_before"]=hash_before;save()
+            try:
+                identity,report["model_verification"]=regression.verify_model(model,
+                    lambda h:guard(h,hash_samples),hash_before["memory"],nocache=args.hash_mode=="nocache")
+            finally:
+                hash_after=local.snapshot(base);report["hash_host_after"]=hash_after
+                report["hash_memory"]=memory_summary(hash_samples,hash_before["memory"])
+                report["hash_vm_delta_logical_bytes"]=regression.vm_delta(hash_before,hash_after)
+                base.write_json(out/"hash-host-samples.json",hash_samples);save()
             for policy in order:
                 stage(policy+"-startup");engine.busy();port_free(args.port);regression.unchanged(model,identity)
                 dest=out/policy;dest.mkdir()
@@ -171,12 +194,13 @@ def main():
                 baseline=arm["before"]["memory"];samples=[];proc=None;logpath=dest/"server.log"
                 env=engine.profile_env(policy)
                 cmd=[str(source/"ds4-server"),*engine.profile_flags(model),"--ctx","4096","--host","127.0.0.1","--port",str(args.port)]
-                def check():
+                def check(*,startup=False):
                     if proc is None or proc.poll() is not None:raise RuntimeError("native server exited")
-                    guard(baseline,samples)
+                    h=(startup_guard if startup else guard)(baseline,samples)
                     with logpath.open("rb") as f:
                         f.seek(0,os.SEEK_END);f.seek(max(0,f.tell()-65536));raw=f.read().decode(errors="replace")
                     if any(x in raw for x in FAILURES):raise RuntimeError("native server fallback")
+                    return h
                 try:
                     guard(baseline,samples)
                     with logpath.open("w") as log:
@@ -185,15 +209,26 @@ def main():
                         arm["pid"]=proc.pid
                         deadline=started+300
                         while time.monotonic()<deadline:
-                            check()
+                            h=check(startup=True)
+                            if h["pressure_level"]==4:
+                                time.sleep(.5);continue
                             try:
                                 with serve.OPENER.open(f"http://127.0.0.1:{args.port}/v1/models",timeout=2) as res:
                                     ids=serve.model_ids(json.load(res))
                                 if not serve.ALIASES<=ids:raise RuntimeError("model aliases missing")
+                                if check(startup=True)["pressure_level"]==4:
+                                    time.sleep(.5);continue
                                 break
                             except OSError:time.sleep(.5)
                         else:raise RuntimeError("server readiness timeout")
+                        # Never begin the request sequence under critical pressure.
+                        check()
                         arm["startup_seconds"]=time.monotonic()-started
+                        startup_after=local.snapshot(base)
+                        arm["startup_memory"]=memory_summary(samples,baseline)
+                        arm["startup_host_after"]=startup_after
+                        arm["startup_vm_delta_logical_bytes"]=regression.vm_delta(arm["before"],startup_after)
+                        save()
                         raw=logpath.read_text(errors="replace")
                         plans=base.parse_cache_plans(raw)
                         if not plans or plans[-1]["cache_experts"]!=701:raise RuntimeError("effective expert capacity mismatch")
@@ -244,6 +279,7 @@ def main():
                         if proc.poll() is None:base.stop(proc)
                         arm["server_exit_code"]=proc.poll()
                         arm["cleanup_process_exited"]=proc.poll() is not None
+                    window.finish()
                     arm["after"]=local.snapshot(base)
                     arm["host_vm_delta_logical_bytes"]=regression.vm_delta(arm["before"],arm["after"])
                     arm["host_samples_count"]=len(samples)

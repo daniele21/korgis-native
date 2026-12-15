@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """KN-08/17/22: local historical/current/context discrimination; no CI inference."""
 import argparse
+import fcntl
+import platform
 import hashlib
 import json
 import os
@@ -65,13 +67,18 @@ def unchanged(path,identity):
     if signature(path.stat())!=identity:
         raise RuntimeError("model identity changed during campaign")
 
-def verify_model(path,guard,initial):
+def verify_model(path,guard,initial,*,nocache=False):
     identity=signature(path.stat())
     if identity["st_size"]!=engine.PROFILE["model"]["bytes"]:
         raise RuntimeError("incorrect model bytes")
     start=time.monotonic();h=hashlib.sha256();n=0;last=start
-    with path.open("rb") as f:
+    with path.open("rb",buffering=0 if nocache else -1) as f:
         if signature(os.fstat(f.fileno()))!=identity: raise RuntimeError("model opened changed")
+        if nocache:
+            if platform.system()!="Darwin":raise RuntimeError("F_NOCACHE requires macOS")
+            # Darwin sys/fcntl.h: F_NOCACHE=48, per-descriptor, not global cache purge.
+            # Older Python builds may not export the Darwin constant.
+            fcntl.fcntl(f.fileno(),getattr(fcntl,"F_NOCACHE",48),1)
         for chunk in iter(lambda:f.read(1024*1024),b""):
             h.update(chunk);n+=len(chunk)
             if time.monotonic()-last>=1:
@@ -79,7 +86,9 @@ def verify_model(path,guard,initial):
         if signature(os.fstat(f.fileno()))!=identity: raise RuntimeError("model changed during digest")
     unchanged(path,identity);guard(initial)
     if h.hexdigest()!=engine.PROFILE["model"]["sha256"]: raise RuntimeError("model digest mismatch")
-    return identity,{"sha256":h.hexdigest(),"logical_bytes_hashed":n,"seconds":time.monotonic()-start}
+    if n!=identity["st_size"]:raise RuntimeError("incomplete model read")
+    return identity,{"sha256":h.hexdigest(),"logical_bytes_hashed":n,"seconds":time.monotonic()-start,
+                     "read_mode":"darwin_f_nocache" if nocache else "buffered"}
 
 def vm_delta(before,after):
     a,b=before.get("vm_stat"),after.get("vm_stat")
@@ -316,6 +325,20 @@ def self_test():
         else:raise AssertionError("critical window limit ignored")
         assert events[0]["status"]=="limit_reached"
     assert not CriticalWindow(0,[],lambda:None).observe(obs(4),"case")
+    from unittest.mock import patch
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        f=Path(td)/"tiny-model";data=b"hash-verification-test";f.write_bytes(data)
+        profile={"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
+        with patch.dict(engine.PROFILE,{"model":profile}),patch.object(platform,"system",return_value="Darwin"),patch.object(fcntl,"fcntl",return_value=0) as call:
+            identity,receipt=verify_model(f,lambda h:None,{},nocache=True)
+            assert receipt["read_mode"]=="darwin_f_nocache" and receipt["sha256"]==profile["sha256"]
+            assert call.call_count==1 and call.call_args.args[1:]==(getattr(fcntl,"F_NOCACHE",48),1)
+            assert verify_model(f,lambda h:None,{})[1]["read_mode"]=="buffered"
+            with patch.object(fcntl,"fcntl",side_effect=OSError("test failure")):
+                try:verify_model(f,lambda h:None,{},nocache=True)
+                except OSError:pass
+                else:raise AssertionError("silent fallback on failed F_NOCACHE")
     print("KN_REGRESSION_LOCAL_SELFTEST=PASS")
 
 if __name__=="__main__":main()
