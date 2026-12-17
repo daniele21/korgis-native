@@ -90,14 +90,22 @@ def verify_model(path,guard,initial,*,nocache=False):
     return identity,{"sha256":h.hexdigest(),"logical_bytes_hashed":n,"seconds":time.monotonic()-start,
                      "read_mode":"darwin_f_nocache" if nocache else "buffered"}
 
+def parse_vm_stat(raw):
+    if not raw:return None,{}
+    size=re.search(r"page size of (\d+) bytes",raw)
+    rows={k:int(v) for k,v in re.findall(r"^([^:\n]+):\s+(\d+)\.$",raw,re.M)}
+    return int(size[1]) if size else None,rows
+
+
+def vm_occupancy(snapshot):
+    page,rows=parse_vm_stat(snapshot.get("vm_stat"))
+    if not page:return None
+    return {k:rows[k]*page for k in ("Pages wired down","Pages occupied by compressor",
+        "Pages free","Pages purgeable","File-backed pages","Anonymous pages") if k in rows}
+
+
 def vm_delta(before,after):
-    a,b=before.get("vm_stat"),after.get("vm_stat")
-    if not a or not b: return None
-    def parse(s):
-        size=re.search(r"page size of (\d+) bytes",s)
-        rows={k:int(v) for k,v in re.findall(r"^([^:\n]+):\s+(\d+)\.$",s,re.M)}
-        return int(size[1]) if size else None,rows
-    size,x=parse(a);size2,y=parse(b)
+    size,x=parse_vm_stat(before.get("vm_stat"));size2,y=parse_vm_stat(after.get("vm_stat"))
     if not size or size!=size2:return None
     return {k:(y[k]-x[k])*size for k in ("Compressions","Decompressions","Swapins","Swapouts","Pageins","Pageouts")
             if k in x and k in y and y[k]>=x[k]}
@@ -199,6 +207,8 @@ def argument_parser():
                            help="Only run native-2048 canary against completed strict historical canary in this report")
     p.add_argument("--native-canary-policy",choices=("static","cold-grow"),default="cold-grow",
                    help="Cache policy for isolated native canary (default cold-grow); static disables phase growth")
+    p.add_argument("--native-canary-cache-gib",type=int,choices=(1,2),default=2,
+                   help="Isolated static diagnostic cache target (1 GiB reduces expert capacity; default 2 GiB)")
     p.add_argument("--hash-mode",choices=("nocache","buffered"),default="nocache",
                    help="Verify model once using per-descriptor F_NOCACHE (default) or buffered read")
     p.add_argument("--force",action="store_true",help="Exploratory warning override; critical stops unless bounded observation requested")
@@ -214,6 +224,38 @@ def validate_diagnostic_options(p,args):
         p.error("isolated native canary requires strict memory policy")
     if args.native_canary_policy!="cold-grow" and not args.native_canary_reference_report:
         p.error("--native-canary-policy static requires --native-canary-reference-report")
+    if args.native_canary_cache_gib!=2 and (not args.native_canary_reference_report or args.native_canary_policy!="static"):
+        p.error("--native-canary-cache-gib 1 requires isolated static native canary")
+
+
+def case_cache_settings(args,historical,model):
+    cache=engine.PROFILE["cache"]
+    target=cache["target_gib"] if historical else args.native_canary_cache_gib
+    expected=cache["effective_experts"] if target==cache["target_gib"] else cache["cold_experts"]
+    flags=engine.profile_flags(model)
+    flags[flags.index("--ssd-streaming-cache-experts")+1]=f"{target}GB"
+    return target,expected,flags
+
+
+def observe_native_log(raw,ref):
+    """Preserve partial observations without promoting an interrupted canary."""
+    hashes=re.findall(r"decode-hash frontier=(\d+) step=(\d+) ([0-9a-f]{16})",raw)
+    emitted=[h for _,_,h in hashes]
+    prefix_match=None if not hashes else (
+        [(int(x),int(y)) for x,y,_ in hashes]==[(512,i) for i in range(len(hashes))]
+        and emitted==ref["hashes"][:len(emitted)])
+    stats=[];parse_errors=0
+    for line in raw.splitlines():
+        if line.startswith("kn-cache-stats "):
+            try:
+                fields=dict(part.split("=",1) for part in line.split()[1:])
+                stats.append({"phase":fields["phase"],**{k:int(fields[k]) for k in
+                    ("budget","resident","slots","hits","misses","evictions","pread_bytes","mlock_failures")}})
+            except (ValueError,KeyError):parse_errors+=1
+    plans=base.parse_cache_plans(raw)
+    return {"decode_hashes_count":len(emitted),"decode_hashes":emitted,
+            "historical_prefix_match":prefix_match,"phase_cache_stats":stats,"phase_stats_parse_errors":parse_errors,
+            "effective_cache":plans[-1] if plans else None,"worker_audit":local.worker_observation(raw)}
 
 
 def main():
@@ -228,7 +270,7 @@ def main():
            "source_revision":engine.git("rev-parse","HEAD").decode().strip(),
            "scope":"native-2048-canary-only" if args.native_canary_reference_report else "three-arm-discriminator",
            "orders":[] if args.native_canary_reference_report else ORDERS,
-           "native_canary_policy":args.native_canary_policy,
+           "native_canary_policy":args.native_canary_policy,"native_canary_cache_gib":args.native_canary_cache_gib,
            "historical_reference_tps":20.09333,"cases":{},"hash_mode":args.hash_mode,
            "critical_observation":{"limit_seconds":args.critical_grace_seconds,
                                    "max_swap_growth_bytes":CriticalWindow.MAX_SWAP_GROWTH,"events":[]},
@@ -298,7 +340,10 @@ def main():
                 if historical:
                     env.pop("DS4_KN_QWEN4_CACHE_POLICY",None)
                     env.update(p0.fixed(False));env["KN_PHASE_CACHE_METRICS"]="1"
-                cmd=["/usr/bin/time","-l",str(src/"ds4-bench"),*engine.profile_flags(model),
+                target,expected_experts,flags=case_cache_settings(args,historical,model)
+                if reference_canary is not None:
+                    env["KN_PHASE_CACHE_METRICS"]="1"
+                cmd=["/usr/bin/time","-l",str(src/"ds4-bench"),*flags,
                      "--prompt-file",str(fixture),"--ctx-start","512","--ctx-max","512",
                      "--ctx-alloc",str(context),"--gen-tokens",str(tokens),"--teacher-forced-decode",
                      "--csv",str(dest/"native.csv")]
@@ -309,7 +354,9 @@ def main():
                     env["DS4_BENCH_DECODE_LOGITS_HASH"]="1"
                 # No per-case GGUF content hash. Identity checked before/after every process.
                 before=local.snapshot(base);samples=[];proc=None;start=time.monotonic()
-                base.write_json(dest/"config.json",{"arm":arm,"ctx_alloc":context,"tokens":tokens,"diagnostic":diagnostic,"policy":policy})
+                base.write_json(dest/"config.json",{"arm":arm,"ctx_alloc":context,"tokens":tokens,"diagnostic":diagnostic,
+                    "policy":policy,"cache_target_gib":target,"expected_cache_experts":expected_experts,
+                    "phase_metrics":historical or reference_canary is not None})
                 try:
                     guard(before["memory"],samples)
                     with (dest/"native.log").open("w") as log:
@@ -327,12 +374,35 @@ def main():
                     base.write_json(dest/"host-samples.json",samples)
                     after=local.snapshot(base)
                     base.write_json(dest/"host-boundaries.json",{"before":before,"after":after})
+                    if reference_canary is not None:
+                        # Keep stopped-case evidence separate from completed cases.
+                        try:
+                            log_path=dest/"native.log"
+                            raw=log_path.read_text(errors="replace") if log_path.exists() else ""
+                            observation=observe_native_log(raw,reference_canary)
+                            observation["memory"]=hash_memory_summary(samples,before["memory"])
+                            observation["vm_delta_logical_bytes"]=vm_delta(before,after)
+                            observation["host_vm_occupancy_bytes"]={"before":vm_occupancy(before),"after":vm_occupancy(after)}
+                            state["native_canary_observation"]=observation
+                            base.write_json(dest/"observation.json",observation)
+                        except Exception as exc:
+                            state["native_canary_observation_error"]=str(exc)
+                        save()
                 unchanged(model,identity)
                 raw=(dest/"native.log").read_text(errors="replace")
                 if any(x in raw for x in ("could not mlock all buffers","pread pool thread creation failed","pread thread creation failed")):
                     raise RuntimeError("native allocation or worker fallback")
                 plans=base.parse_cache_plans(raw)
-                if not plans or plans[-1]["cache_experts"]!=701:raise RuntimeError("cache admission mismatch")
+                if not plans or plans[-1]["cache_experts"]!=expected_experts:raise RuntimeError("cache admission mismatch")
+                if reference_canary is not None:
+                    observed=observe_native_log(raw,reference_canary)
+                    stats=observed["phase_cache_stats"]
+                    if observed["phase_stats_parse_errors"] or [row["phase"] for row in stats]!=["prefill","decode"]:
+                        raise RuntimeError("missing native phase cache stats")
+                    if any(row["mlock_failures"] or row["resident"]>row["budget"] or row["slots"]>row["budget"] for row in stats):
+                        raise RuntimeError("native phase cache audit failed")
+                    if policy=="static" and any(row["budget"]!=expected_experts for row in stats):
+                        raise RuntimeError("static cache capacity mismatch")
                 audit=local.worker_observation(raw)
                 if audit["status"]!="pass":raise RuntimeError("actual worker audit failed")
                 cache=engine.audit_cache_policy(raw,policy,require_growth=(policy=="cold-grow"))
@@ -340,7 +410,7 @@ def main():
                 result={"arm":arm,"context":context,"tokens":tokens,"diagnostic":diagnostic,"policy":policy,"metrics":m,
                         "estimated_seconds":512/m["prefill_tps"]+tokens/m["gen_tps"],
                         "wall_seconds":time.monotonic()-start,"worker_audit":audit,
-                        "cache":cache,"effective_cache":plans[-1],
+                        "cache":cache,"effective_cache":plans[-1],"cache_target_gib":target,
                         "memory":{"pressure_levels":sorted({h["pressure_level"] for h in samples}),
                           "swap_peak_bytes":max(h["swap_used_bytes"] for h in samples),
                           "swap_growth_bytes":max(h["swap_used_bytes"] for h in samples)-before["memory"]["swap_used_bytes"],
@@ -399,8 +469,16 @@ def self_test():
     static_args=parser.parse_args(["--native-canary-reference-report","r.json","--native-canary-policy","static"])
     validate_diagnostic_options(parser,static_args)
     assert static_args.native_canary_policy=="static"
+    assert static_args.native_canary_cache_gib==2
+    reduced=parser.parse_args(["--native-canary-reference-report","r.json","--native-canary-policy","static","--native-canary-cache-gib","1"])
+    validate_diagnostic_options(parser,reduced)
+    target,expected,flags=case_cache_settings(reduced,False,Path("model.gguf"))
+    assert (target,expected)==(1,94) and flags[flags.index("--ssd-streaming-cache-experts")+1]=="1GB"
+    assert case_cache_settings(static_args,False,Path("model.gguf"))[:2]==(2,701)
     from unittest.mock import patch
     for opts in (["--native-canary-policy","static"],
+                 ["--native-canary-cache-gib","1"],
+                 ["--native-canary-reference-report","r.json","--native-canary-cache-gib","1"],
                  ["--native-canary-reference-report","r.json","--force"],
                  ["--native-canary-reference-report","r.json","--native-canary-policy","static","--force"],
                  ["--native-canary-reference-report","r.json","--critical-grace-seconds","1","--force"]):
@@ -426,6 +504,14 @@ def self_test():
            "historical_build":{"kind":"reconstructed_historical_candidate","binary_sha256":"historic-binary"},
            "cases":{"canary-historical-2048":reference}}
     assert validate_canary_reference(prior,build,"fixture")==reference
+    partial_log=("kn-cache-stats phase=prefill budget=94 resident=94 slots=94 hits=10 misses=20 evictions=1 pread_bytes=12345 mlock_failures=0\n"
+                 "ds4-bench: decode-hash frontier=512 step=0 "+"0"*16+"\n")
+    observation=observe_native_log(partial_log,reference)
+    assert observation["decode_hashes_count"]==1 and observation["historical_prefix_match"] is True
+    assert observation["phase_cache_stats"][0]["pread_bytes"]==12345
+    assert observe_native_log("",reference)["historical_prefix_match"] is None
+    assert observe_native_log(partial_log+"kn-cache-stats phase=decode",reference)["phase_stats_parse_errors"]==1
+    assert observe_native_log(partial_log.replace("step=0","step=1"),reference)["historical_prefix_match"] is False
     check_canary_parity(reference,reference,"native-2048")
     for section,key,bad in (("","memory_policy","warning_override_exploratory"),
                             ("","fixture_sha256","other"),("model_verification","sha256","other"),
@@ -449,6 +535,8 @@ def self_test():
     a={"vm_stat":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nCompressions: 10.\nSwapins: 7."}
     b={"vm_stat":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nCompressions: 12.\nSwapins: 8."}
     assert vm_delta(a,b)=={"Compressions":32768,"Swapins":16384}
+    assert vm_occupancy({"vm_stat":a["vm_stat"]+"\nPages wired down: 10.\nPages occupied by compressor: 11."})=={"Pages wired down":163840,"Pages occupied by compressor":180224}
+    assert vm_occupancy({}) is None
     runs={f"p{i}-{arm}":{"metrics":{"gen_tps":10 if arm==ARMS[0] else 20,"prefill_tps":30},"estimated_seconds":10}
           for i in range(1,4) for arm in ARMS}
     assert comparison(runs,ARMS[0],ARMS[1])["median_ratios"]["decode_ratio"]==2
