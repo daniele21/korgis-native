@@ -197,6 +197,8 @@ def argument_parser():
     reference.add_argument("--historical-summary",type=Path)
     reference.add_argument("--native-canary-reference-report",type=Path,
                            help="Only run native-2048 canary against completed strict historical canary in this report")
+    p.add_argument("--native-canary-policy",choices=("static","cold-grow"),default="cold-grow",
+                   help="Cache policy for isolated native canary (default cold-grow); static disables phase growth")
     p.add_argument("--hash-mode",choices=("nocache","buffered"),default="nocache",
                    help="Verify model once using per-descriptor F_NOCACHE (default) or buffered read")
     p.add_argument("--force",action="store_true",help="Exploratory warning override; critical stops unless bounded observation requested")
@@ -206,12 +208,18 @@ def argument_parser():
     return p
 
 
-def main():
-    p=argument_parser();args=p.parse_args()
-    if args.self_test:return self_test()
+def validate_diagnostic_options(p,args):
     if args.critical_grace_seconds and not args.force:p.error("critical observation requires --force")
     if args.native_canary_reference_report and (args.force or args.critical_grace_seconds):
         p.error("isolated native canary requires strict memory policy")
+    if args.native_canary_policy!="cold-grow" and not args.native_canary_reference_report:
+        p.error("--native-canary-policy static requires --native-canary-reference-report")
+
+
+def main():
+    p=argument_parser();args=p.parse_args()
+    if args.self_test:return self_test()
+    validate_diagnostic_options(p,args)
     if not(args.model and args.build_dir and args.out):p.error("model, build-dir, out required")
     if os.environ.get("GITHUB_ACTIONS","").lower()=="true":raise RuntimeError("physical run must be direct terminal")
     engine.host_check();os.umask(0o077)
@@ -220,6 +228,7 @@ def main():
            "source_revision":engine.git("rev-parse","HEAD").decode().strip(),
            "scope":"native-2048-canary-only" if args.native_canary_reference_report else "three-arm-discriminator",
            "orders":[] if args.native_canary_reference_report else ORDERS,
+           "native_canary_policy":args.native_canary_policy,
            "historical_reference_tps":20.09333,"cases":{},"hash_mode":args.hash_mode,
            "critical_observation":{"limit_seconds":args.critical_grace_seconds,
                                    "max_swap_growth_bytes":CriticalWindow.MAX_SWAP_GROWTH,"events":[]},
@@ -284,7 +293,8 @@ def main():
                 historical=arm=="historical-2048"
                 src=hist if historical else native
                 context=4096 if arm=="native-4096" else 2048
-                env=engine.profile_env("static" if historical else "cold-grow")
+                policy="cold-grow" if historical else args.native_canary_policy
+                env=engine.profile_env("static" if historical else policy)
                 if historical:
                     env.pop("DS4_KN_QWEN4_CACHE_POLICY",None)
                     env.update(p0.fixed(False));env["KN_PHASE_CACHE_METRICS"]="1"
@@ -299,7 +309,7 @@ def main():
                     env["DS4_BENCH_DECODE_LOGITS_HASH"]="1"
                 # No per-case GGUF content hash. Identity checked before/after every process.
                 before=local.snapshot(base);samples=[];proc=None;start=time.monotonic()
-                base.write_json(dest/"config.json",{"arm":arm,"ctx_alloc":context,"tokens":tokens,"diagnostic":diagnostic})
+                base.write_json(dest/"config.json",{"arm":arm,"ctx_alloc":context,"tokens":tokens,"diagnostic":diagnostic,"policy":policy})
                 try:
                     guard(before["memory"],samples)
                     with (dest/"native.log").open("w") as log:
@@ -325,9 +335,9 @@ def main():
                 if not plans or plans[-1]["cache_experts"]!=701:raise RuntimeError("cache admission mismatch")
                 audit=local.worker_observation(raw)
                 if audit["status"]!="pass":raise RuntimeError("actual worker audit failed")
-                cache=engine.audit_cache_policy(raw,"cold-grow",require_growth=True)
+                cache=engine.audit_cache_policy(raw,policy,require_growth=(policy=="cold-grow"))
                 m=base.parse_csv(dest/"native.csv",512,tokens)
-                result={"arm":arm,"context":context,"tokens":tokens,"diagnostic":diagnostic,"metrics":m,
+                result={"arm":arm,"context":context,"tokens":tokens,"diagnostic":diagnostic,"policy":policy,"metrics":m,
                         "estimated_seconds":512/m["prefill_tps"]+tokens/m["gen_tps"],
                         "wall_seconds":time.monotonic()-start,"worker_audit":audit,
                         "cache":cache,"effective_cache":plans[-1],
@@ -384,6 +394,28 @@ def self_test():
     assert argument_parser().parse_args([]).hash_mode=="nocache"
     assert argument_parser().parse_args(["--hash-mode","buffered"]).hash_mode=="buffered"
     assert argument_parser().parse_args(["--native-canary-reference-report","r.json"]).native_canary_reference_report==Path("r.json")
+    parser=argument_parser()
+    assert parser.parse_args([]).native_canary_policy=="cold-grow"
+    static_args=parser.parse_args(["--native-canary-reference-report","r.json","--native-canary-policy","static"])
+    validate_diagnostic_options(parser,static_args)
+    assert static_args.native_canary_policy=="static"
+    from unittest.mock import patch
+    for opts in (["--native-canary-policy","static"],
+                 ["--native-canary-reference-report","r.json","--force"],
+                 ["--native-canary-reference-report","r.json","--native-canary-policy","static","--force"],
+                 ["--native-canary-reference-report","r.json","--critical-grace-seconds","1","--force"]):
+        with patch.object(parser,"error",side_effect=ValueError("test rejection")):
+            try:validate_diagnostic_options(parser,parser.parse_args(opts))
+            except ValueError:pass
+            else:raise AssertionError("invalid diagnostic options admitted")
+    assert engine.profile_env("static")["DS4_KN_QWEN4_CACHE_POLICY"]=="static"
+    assert engine.audit_cache_policy("","static",require_growth=False)=={"policy":"static","transitions":[]}
+    phase_log=("kn-phase-cache phase=initial low=94 high=701 effective=94 resident=0 slots=0 resize_ms=0.01\n"
+               "kn-phase-cache phase=grow low=94 high=701 effective=701 resident=94 slots=94 resize_ms=0.01")
+    assert engine.audit_cache_policy(phase_log,"cold-grow",require_growth=True)["growth_observed"]
+    try:engine.audit_cache_policy(phase_log,"static",require_growth=False)
+    except RuntimeError:pass
+    else:raise AssertionError("unexpected growth admitted in static mode")
     import copy
     build={"revision":"native-build","binaries":{"ds4-bench":"fixture-binary"}}
     reference={"arm":"historical-2048","context":2048,"tokens":16,"diagnostic":True,
@@ -446,7 +478,6 @@ def self_test():
         else:raise AssertionError("critical window limit ignored")
         assert events[0]["status"]=="limit_reached"
     assert not CriticalWindow(0,[],lambda:None).observe(obs(4),"case")
-    from unittest.mock import patch
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         f=Path(td)/"tiny-model";data=b"hash-verification-test";f.write_bytes(data)

@@ -70,3 +70,38 @@ Hypothesis: residual host state from rebuilding/running historical first may con
 Use `scripts/run-qwen4-regression-local.py --native-canary-reference-report <stopped-regression-report.json> --model <exact-GGUF> --build-dir <verified-native-build> --out <new-directory> --hash-mode nocache`. No `--force` or grace, no historical compilation/canary or timing loop. Reference must be a strict historical 16-step completed case with exact known frontier hash, valid sixteen decode hashes, matching current native build/fixture, verified model identity, historical receipt, memory/worker/effective-cache audit. Reverify model digest and metadata as usual; compare all sixteen hashes and frontier exactly. Report scope `native-2048-canary-only`, success `strict_canary_complete_review_required`; this is not a full three-arm campaign or performance qualification. If warning recurs, retain stopped evidence and examine failed native log/host boundaries instead of forcing. If isolated case completes, review parity and resource measurements before resuming the balanced timing experiment. No native edits or default change.
 
 Offline validation: Python compile, --help, --self-test PASS including malformed/incompatible reference rejection and decode-hash mismatch. F_NOCACHE physical path and native canary pending on operator Mac.
+
+## 2026-12-17 — two strict native refusals, raw evidence and static discriminator
+
+KN-08/17/22; reviewed operator archive `native-pressure-diagnostic-20261217-161145.zip` (SHA-256 `de0a3f5c101642784c8d202ec8a493612efd2c23589e8612592df76d71ec5bc8`, raw evidence retained outside Git). Both reports identify native build `a0051ba09e01de8b356e84cd41571b422e139673`, ds4-bench SHA-256 `8840b3f79cacb1bf5114cec27dca3096259d32eb83acb0bf05b7d5255b328eba`, 66,253,568,128-byte GGUF SHA-256 `9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956`, and fixture SHA-256 `f53e0d80cb2d4492d24ebd63c7000c397b16ae70f9bf09b3763e5d8323ec209f`. Historical reconstructed binary SHA-256 `d88f289e61476354e43255be904f0eb06519a9bf3f106a6370765346637350a6` (not original historical binary). First campaign launcher `3db7ebb61810beaeb8299e5ac1623b4c7a176fd5`; isolated launcher `851ea5348c77e3698e40568519f0f586084bd283`.
+
+| Case (512 prompt, 16 teacher-forced decode, ctx 2048) | Observed decode hashes matching historical | Sampled pressure | Swap peak | Outcome |
+|---|---:|---|---:|---|
+| Historical, first campaign | 16/16 | 1 | 0 | Completed, 96.49 prefill / 15.86 decode tok/s |
+| Native cold-grow, first campaign | 6/6 emitted, 10 missing | 1, 2 | 0 | Strict guard stopped after step 5 |
+| Native cold-grow, isolated | 1/1 emitted, 15 missing | 1, 2 | 0 | Strict guard stopped after step 0 |
+
+Both F_NOCACHE digest phases completed at pressure 1, zero swap and zero new logical compression bytes. The isolated reference receipt and emitted hash prefixes were independently validated against the uploaded reports. Logs show both native refusals followed successful initialization, four Utility workers, admitted 701 experts, initial capacity 94 and growth to 701 with only 94 allocated/resident slots at transition. Historical run logged the same budget and manual growth after the first decode hash; native logs growth before first decode hash (native engine transition before benchmark hash logging). Both native growth audits passed on the partial logs; full frontier + 16-step native parity remains unverified in these stopped runs. No native OOM, allocation failure or hash mismatch observed. The historical canary is too short to compare to the historical ~20 tok/s 256-token regime.
+
+All three logs report 5.41 GiB locked static weights, 1.16 GiB admitted expert cache, 0.84 GiB staging and 7.81 GiB planned total; context buffers 413.77 MiB. Isolated native host VM boundaries before child launch versus immediately after guard cleanup (16 KiB pages):
+
+| Host-wide observation | Before | After | Change |
+|---|---:|---:|---:|
+| Wired pages (GiB) | 2.688 | 9.623 | +6.935 |
+| Compressor occupied pages (GiB) | 5.620 | 10.886 | +5.266 |
+| Cumulative logical compression (GiB) | — | — | +12.106 |
+| Cumulative logical page-ins (GiB) | — | — | +12.766 |
+| Swap bytes | 0 | 0 | 0 |
+
+These are whole-host observations, not process/Metal allocations, and must not be added together or to the native memory plan. End snapshots immediately follow cleanup, not sustained residency. Historical completed run also had 11.80 decimal GB cumulative logical compression and 22.9996 GB prefill / 2.6737 GB decode logical preads (not physical SSD bytes). Isolating the native case did not remove the warning, so a preceding historical build/run is not necessary for the refusal. Growth/early-decode timing is an association, not proof of cause; host starting state, working-set and I/O differ and no native leak has been established.
+
+Next single-variable diagnostic: reuse the same native binary, reference receipt, model, fixture, 2048 allocation, four Utility workers, 16 teacher-forced tokens, F_NOCACHE and strict guard; change the native cache policy to static from startup, retaining the admitted 701-expert capacity. Run only one isolated case:
+
+```sh
+python3 scripts/run-qwen4-regression-local.py \
+  --model <exact-GGUF> --build-dir <verified-build> --out <new-directory> \
+  --native-canary-reference-report <regression-strict-20261217-151841/report.json> \
+  --native-canary-policy static --hash-mode nocache
+```
+
+The launcher records policy in report/config/result, verifies absence of native cache transitions for static and exact historical frontier/decode parity. Existing cold-grow default for this diagnostic and all three-arm comparison semantics unchanged. Static cannot be selected outside the isolated mode, which rejects force/grace. No new native source or rebuild. Exit: strict completion, 16/16 hashes plus frontier and worker/cache audits; or retain guard refusal, partial log and host boundaries. A static pass supports further investigation of lifecycle/working-set differences (not conclusive causality); static refusal indicates the warning is not specific to the grow transition and shifts priority to context/host/streaming attribution before more policy tuning. No repeated identical failure, force, global cleanup, or release promotion. Offline validation: compile/help/self-test PASS; real uploaded reference validation and both partial hash-prefix/growth audits PASS. Physical static result pending.
