@@ -136,3 +136,51 @@ Next **one** safe isolated diagnostic: static target 1 GiB (expected admitted 94
 `--native-canary-reference-report <completed-historical-containing-report> --native-canary-policy static --native-canary-cache-gib 1 --hash-mode nocache`. No force or grace, no historical re-run or build. Launcher verifies expected admission, phase stats and worker/cache audits on completion, and preserves a separate `native_canary_observation` (emitted hashes/prefix match, phase cache stats, host memory/VM boundaries and logical VM deltas) even if stopped; never counts a partial case as completed. Both default 2 GiB and full three-arm comparison semantics retained. Formal gates remain open. No native changes or supported profile change.
 
 Decision criteria: if strictly completed, 16/16 hashes plus frontier and phase/worker audits; compare observed VM and prefill logical reads to historical and prior failures. If warning recurs even at reduced capacity, stop capacity retries and investigate runtime read-ahead/file-cache behavior and live host/process memory attribution; do not infer those causes solely from host boundaries. No new performance claims or timing campaign. Offline Python compile/help/self-test PASS; prior uploaded historical reference validation, pasted static prefix 9/9, and mocked strict refusal preserving partial report PASS. Physical outcome pending.
+
+## 2026-12-17 — reduced-cache refusal, host-state comparison and attribution gate
+
+KN-08/17/22. Operator pasted compact report from reduced-cache diagnostic introduced at `e37747c2146230bad546c89f270972621ba2bac1` (full run receipt/native binary hash not independently reverified in this exchange). Target 1 GiB, admission 94 experts, 0.15 GiB persistent expert cache, 5.41 GiB static, 0.40 GiB graph, 0.84 GiB staging. Worker audit PASS (four Utility workers). Strict guard stopped at pressure 2, swap 0, load average 2.530/2.456/2.303, no decode hashes and no phase-completion stats. Prefill completion was not observed; precise position unknown. No logical expert pread volume available; host Pageins are not equivalent to expert preads. No parity failure or native allocation failure established.
+
+| Isolated diagnostic | Static 2 GiB | Cold-grow 2 GiB | Static 1 GiB |
+|---|---:|---:|---:|
+| Admitted experts | 701 | 701 | 94 |
+| Decode hashes observed | 9 | 1 | 0 |
+| Wired delta (GiB) | +6.921 | +6.935 | +5.799 |
+| Compressor occupied delta (GiB) | +5.485 | +5.266 | +5.290 |
+| Cumulative logical compression delta (GiB) | +11.867 | +12.106 | +10.455 |
+| Cumulative logical page-ins delta (GiB) | +12.600 | +12.766 | +8.151 |
+| Final pressure / swap | 2 / 0 | 2 / 0 | 2 / 0 |
+
+Reduced-cache host boundaries in GiB: wired 2.438→8.237, occupied compressor 6.163→11.453, anonymous 14.917→4.090, free 1.455→0.193, file-backed 6.259→7.259, purgeable 0.210→approximately zero. Wired growth is ~1.12 GiB smaller than static 2 GiB, while compression remains substantial. These are aggregate host snapshots, taken immediately after guard cleanup, not additive per-process memory or equal-duration matched results. Lower admitted residency did not avoid the warning. No further capacity retries.
+
+### Refined source audit
+
+At [Qwen4 routed MoE dispatch](https://github.com/daniele21/korgis-native/blob/a0051ba09e01de8b356e84cd41571b422e139673/ds4_metal.m#L53949-L53989), unique experts fitting the cache use the selected-batch path; otherwise Qwen4 uses [direct selected/full-layer staging reads](https://github.com/daniele21/korgis-native/blob/a0051ba09e01de8b356e84cd41571b422e139673/ds4_metal.m#L53535-L53635). A 94-expert limit can therefore also change the prefill dispatch path (actual per-layer unique counts unavailable in the stopped run). This is not a pure physical allocation-only ablation. The [selected-batch loader explicitly omits serial read-ahead](https://github.com/daniele21/korgis-native/blob/a0051ba09e01de8b356e84cd41571b422e139673/ds4_metal.m#L18252-L18255); direct staging also calls the pread pool without that advice. Both still use buffered expert pread. Do not schedule a generic disable-read-ahead flag alone as if it were proven to change this Qwen4 path. Native descriptor-level no-cache would be a separate source/build experiment, requiring exact model/fixture parity and review; no such change yet.
+
+### Retrospective comparison with successful HTTP runs
+
+Reopened four balanced full reports from `warm-confirm-20261217-143628-evidence.zip` (8 arms, all pressure [1], zero swap; HTTP ctx4096/487–494 token independent prompts, not the teacher-forced benchmark). Host occupancy from their arm boundaries:
+
+- First successful static arm began at anonymous 13.65 GiB / compressor 6.26 GiB, after startup at 11.51/6.61 GiB, and ended at 4.21/9.86 GiB.
+- The other seven successful arms began with anonymous 3.39–4.64 GiB and occupied compressor 9.36–10.00 GiB. Most thus started after substantial earlier compression.
+- The three isolated failed benchmark cases began with anonymous about 16.13, 16.92 and 14.92 GiB (cold-grow, static, reduced static respectively). They ended immediately after cleanup with much smaller anonymous occupancy and larger compressor occupancy.
+
+This is an observational host-state/workload difference, not a causal threshold or a matched comparison. One successful HTTP arm also started with substantial anonymous occupancy. Sampling cadence, prompt/graph behavior, process lifecycle and elapsed time differ. More compressed occupancy is not inherently better; do not intentionally force system compression to reproduce a state. Identify which processes account for starting memory before attempting another model run.
+
+### Next active P0: read-only host attribution before any inference
+
+Run on the quiet Mac without model load, compilation, large hash, cache purge or process termination. Capture pressure and swap, VM counters, process memory inventory (top physical memory/footprint indicator and RSS as available, no arguments or secrets), and a second sample after ~10 seconds. Example:
+
+```sh
+for KN_SAMPLE in 1 2; do
+  date
+  sysctl -n kern.memorystatus_vm_pressure_level
+  sysctl vm.swapusage
+  vm_stat
+  top -l 1 -n 15 -o mem -stats pid,command,mem
+  ps -ax -o pid=,rss=,comm= | sort -k2 -nr | head -15
+  if [ "$KN_SAMPLE" = 1 ]; then sleep 10; fi
+done
+```
+
+Per-process footprint/RSS may overlap, and not all wired/Metal/compressor pages are attributable to a process. Do not sum them to reconstruct host totals. Operator may redact private process names. If a substantial competing workload is identified, negotiate a quiet window rather than terminate anything automatically. If no identifiable competitor or unexplained retention, next define live phase/host attribution and a separately built opt-in dedicated expert-read F_NOCACHE descriptor experiment, not a generic readahead flip; preserve model identity, mmap/Metal path, locks/admission, strict guard, historical hashes, and existing baseline. No new physical run, no native/build edits, no release/default or formal gate closure at this checkpoint.
