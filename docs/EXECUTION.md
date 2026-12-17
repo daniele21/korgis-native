@@ -1,6 +1,6 @@
 # Execution board
 
-Last updated: 2026-12-11  
+Last updated: 2026-12-17  
 Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. Candidate source import and exploratory physical inference verified; formal provenance, full baseline and release qualification remain open.
 
 ## Working model
@@ -159,3 +159,5 @@ Phase-policy source commit 87fb9970f369cd4044ea45205d4b6ff1099a49ae, hosted offl
 2026-12-14 KN-06/08/17/22: discriminator 12/12 complete, no critical episode; integration/context paired total ratios 1.006406/1.001020, no systematic large penalty observed. Historical fast regime not recovered. Active next lane: local persistent HTTP pilot static vs cold-grow with five sequential requests per server lifetime, actual prefix usage and free-generation text parity, guarded startup/cleanup. Existing build reused, no native edits. [Protocol and evidence](research/QWEN4-PERSISTENT-ENGINE.md). Host recovery remains separate. Physical pilot pending; no gate closed.
 
 2026-12-15 KN-06/08/17/22: persistent HTTP pilot b8e836e stopped during static startup pressure 4, zero requests. Next local pilot uses per-descriptor F_NOCACHE model verification (exact hash), separate hash/startup VM evidence, optional bounded startup critical window only with explicit force/grace. No runtime source edits or default promotion. [Protocol](research/QWEN4-PERSISTENT-ENGINE.md).
+
+2026-12-17 KN-06/08/17/22: strict warm HTTP pilots completed 20/20 total, 10/10 cross-policy text/count parity, level-1 pressure and zero swap. Full reverse report verified worker/cache transitions, 6/6 arithmetic smokes and server/port cleanup; forward compact summary only. Pooled descriptive long-output decode +18.34%, cumulative latency +0.56%; startup and first-prefill order effects, whole-host compression remain. Static default retained. Next: four additional balanced strict pilots and matched historical/native/context discriminator under normal pressure; no native edits, no release closure. [Reviewed evidence and provenance](research/QWEN4-PERSISTENT-ENGINE.md#2026-12-17--strict-bidirectional-http-pilots).

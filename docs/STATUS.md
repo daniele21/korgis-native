@@ -1,4 +1,4 @@
-# Project status — 2026-12-11
+# Project status — 2026-12-17
 
 ## Goal
 A native Metal-first engine derived from DwarfStar, initially Qwen4-35B-A3B Q4_K routed / BF16-F32 dense, same GGUF, M6 Mac mini 32 GiB. Improve real inference throughput, latency, memory efficiency and stability while preserving model semantics. Suggested material optimization threshold in roadmap: 10% at target bottleneck or meaningful capacity benefit; no pre-approved absolute tok/s. No new quantization, MTP or second-model claim.
@@ -19,6 +19,9 @@ P0-1 same-workload frozen DS4 vs consolidated candidate completed: paired median
 
 ## Physical P0 results
 All seven campaigns completed: 16 canaries, 68 full runs, bitwise canary parity. Cache sweep 2–12 GiB: 8/12 identical logical I/O (7.168 GB vs 35.420 GB at 2), no throughput improvement. 2 GiB scientific control, 4 GiB resource candidate, 8 GiB low-I/O diagnostic arm. No default change. See [physical results](research/2026-12-11-p0-physical-results.md).
+
+## Persistent engine checkpoint (2026-12-17)
+Strict loopback HTTP pilots completed in both policy orders: 20/20 requests, 10/10 cross-policy visible-text/count checks, no sampled pressure warnings or swap. Reverse full report verified one 94→701 cache growth retaining 94 experts, four workers, replay, arithmetic smoke and cleanup; forward compact summary only. Both policies reuse 496 prefix tokens on continuation; independent alternating prompts report zero reused tokens. Pooled descriptive 96-token decode 9.819 vs 11.620 tok/s (+18.34%), but summed request time 94.074 vs 94.600 s (+0.56%). Order effects and host compression confound causality. Static default remains; not full API/model/release qualification. [Evidence, provenance and next protocol](research/QWEN4-PERSISTENT-ENGINE.md#2026-12-17--strict-bidirectional-http-pilots).
 
 ## Next priorities
 P0-5 physically completed: 4 bitwise canaries, 8 full runs. 2 GiB observer correlated with slow regime (~9.54 tok/s), 8 GiB diagnostic profiles ~19.38 tok/s. Multi GEMV 26.18 of 38.73 ms/token raw observed encoder duration (~67.6%); GDN recurrence stages ~.76 ms. P0-6A physically completed: 191 real matrices, 240 GPU measurements, all eight families BF16; major GDN projections and output head near logical read reference. No new quantization: see [same-weight consolidation](research/2026-12-11-same-weight-consolidation.md) for selected research profiles and dashboard. Next: cross-workload confirmation, synchronization/cache population audit and task policy instability. Proposed milestones are aspirational, not claims.
