@@ -52,3 +52,11 @@ The first direct discriminator attempt stopped during historical-2048 canary, af
 ## Discriminator outcome and next lane
 
 The direct historical/native/context campaign completed 12/12, 3/3 exact teacher-forced canaries, no critical episodes despite enabled grace. Integration paired decode +0.657%, estimated total +0.641%; context estimated total +0.102%. Both old and new builds remain ~11–12 tok/s mean; host interference remains a hypothesis, not a causal finding. See [persistent engine pilot](QWEN4-PERSISTENT-ENGINE.md) for precise evidence and next protocol. Static default retained; no formal gate closed.
+
+## 2026-12-17 — strict historical regime discriminator
+
+KN-08/17/22, same three-arm 512-prompt/256-teacher-forced fixture and three rotated blocks, exact 2048 historical and native 2048/4096 arms. Prior discriminator under override did not isolate an integration/context regression; subsequent six strict HTTP policy pairs showed no material total improvement and initial TTFT tradeoff. Historical 20.09 tok/s is a prior measured regime, not an absolute requirement or a comparable HTTP measurement.
+
+Next operator run uses the existing regression launcher, now with per-descriptor F_NOCACHE model SHA verification by default (explicit `--hash-mode buffered` for historical control), separate hash host snapshots/VM deltas/pressure/swap and failure evidence. No global cache purge, no changes to native kernels, sampling or cache/admission. Hash read remains exactly validated and fails closed if F_NOCACHE fails. Run without --force or critical grace, in an exclusive direct-terminal slot. Reuse the actual historical P0 candidate receipt with `--historical-summary` if retained; otherwise label the reconstruction explicitly. Compare all nine timing cases and three exact canaries, worker/effective-cache and host observations. If old and new builds are consistently slow, investigate scheduling/I/O/runtime regime, not unmeasured integration regression; if matched historical recovers and native does not, profile the isolated integration difference. Formal gates remain open.
+
+Offline validation of launcher change: Python compile, --help, --self-test PASS (including default/explicit hash mode, mocked F_NOCACHE fail-closed and unknown sample handling); no Mac build/inference executed.

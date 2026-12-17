@@ -102,6 +102,16 @@ def vm_delta(before,after):
     return {k:(y[k]-x[k])*size for k in ("Compressions","Decompressions","Swapins","Swapouts","Pageins","Pageouts")
             if k in x and k in y and y[k]>=x[k]}
 
+def hash_memory_summary(samples,initial):
+    levels={h["pressure_level"] for h in samples}
+    swaps=[h["swap_used_bytes"] for h in samples if type(h["swap_used_bytes"]) is int]
+    if type(initial["swap_used_bytes"]) is int:
+        swaps.append(initial["swap_used_bytes"])
+    return {"pressure_levels":sorted(levels,key=lambda x:(x is None,str(x))),
+            "swap_start_bytes":initial["swap_used_bytes"],
+            "swap_peak_bytes":max(swaps,default=None)}
+
+
 def historical_build(out,summary):
     # Reuse the actual historical baseline candidate where its receipt survives.
     p0=engine.load_module("historical_p0","scripts/run-m6-p0.py")
@@ -141,15 +151,21 @@ def comparison(runs,a,b):
     return {"control":a,"candidate":b,"pairs":pairs,
             "median_ratios":{k:statistics.median(p[k] for p in pairs) for k in ("decode_ratio","prefill_ratio","estimated_total_ratio")}}
 
-def main():
+def argument_parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model",type=Path);p.add_argument("--build-dir",type=Path)
     p.add_argument("--out",type=Path);p.add_argument("--historical-summary",type=Path)
+    p.add_argument("--hash-mode",choices=("nocache","buffered"),default="nocache",
+                   help="Verify model once using per-descriptor F_NOCACHE (default) or buffered read")
     p.add_argument("--force",action="store_true",help="Exploratory warning override; critical stops unless bounded observation requested")
     p.add_argument("--critical-grace-seconds",type=int,choices=range(1,11),default=0,
                    help="With --force, observe one critical episode in an already running child for at most 10 seconds")
     p.add_argument("--self-test",action="store_true")
-    args=p.parse_args()
+    return p
+
+
+def main():
+    p=argument_parser();args=p.parse_args()
     if args.self_test:return self_test()
     if args.critical_grace_seconds and not args.force:p.error("critical observation requires --force")
     if not(args.model and args.build_dir and args.out):p.error("model, build-dir, out required")
@@ -158,7 +174,7 @@ def main():
     model=args.model.resolve();out=args.out.resolve();out.mkdir(parents=True,exist_ok=False)
     state={"status":"running","qualification":False,"memory_policy":"warning_override_exploratory" if args.force else "strict",
            "source_revision":engine.git("rev-parse","HEAD").decode().strip(),"orders":ORDERS,
-           "historical_reference_tps":20.09333,"cases":{},
+           "historical_reference_tps":20.09333,"cases":{},"hash_mode":args.hash_mode,
            "critical_observation":{"limit_seconds":args.critical_grace_seconds,
                                    "max_swap_growth_bytes":CriticalWindow.MAX_SWAP_GROWTH,"events":[]},
            "limitations":["host-wide VM counters, not process attribution","no global page-cache flush",
@@ -191,8 +207,18 @@ def main():
                 raise RuntimeError("historical/current prompt identity mismatch")
             state["fixture_sha256"]=fixture_hash;save()
             stage("verify_model_once")
-            initial=base.host();guard(initial)
-            identity,state["model_verification"]=verify_model(model,guard,initial);save()
+            hash_before=local.snapshot(base);hash_samples=[]
+            state["hash_host_before"]=hash_before;save()
+            initial=hash_before["memory"]
+            try:
+                guard(initial,hash_samples)
+                identity,state["model_verification"]=verify_model(
+                    model,lambda h:guard(h,hash_samples),initial,nocache=args.hash_mode=="nocache")
+            finally:
+                hash_after=local.snapshot(base);state["hash_host_after"]=hash_after
+                state["hash_memory"]=hash_memory_summary(hash_samples,initial)
+                state["hash_vm_delta_logical_bytes"]=vm_delta(hash_before,hash_after)
+                base.write_json(out/"hash-host-samples.json",hash_samples);save()
             def case(name,arm,tokens,diagnostic):
                 stage(name);engine.busy();unchanged(model,identity)
                 dest=out/name;dest.mkdir()
@@ -291,6 +317,10 @@ def main():
         save();print("KN_REGRESSION_REPORT="+str(out/"report.json"),flush=True)
 
 def self_test():
+    assert argument_parser().parse_args([]).hash_mode=="nocache"
+    assert argument_parser().parse_args(["--hash-mode","buffered"]).hash_mode=="buffered"
+    assert hash_memory_summary([{"pressure_level":1,"swap_used_bytes":0},{"pressure_level":None,"swap_used_bytes":None}],{"swap_used_bytes":0})=={"pressure_levels":[1,None],"swap_start_bytes":0,"swap_peak_bytes":0}
+    assert hash_memory_summary([],{"swap_used_bytes":None})["swap_peak_bytes"] is None
     assert all(set(order)==set(ARMS) for order in ORDERS)
     for i in range(3):assert len({order[i] for order in ORDERS})==3
     a={"vm_stat":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nCompressions: 10.\nSwapins: 7."}
