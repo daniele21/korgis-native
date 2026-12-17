@@ -151,10 +151,52 @@ def comparison(runs,a,b):
     return {"control":a,"candidate":b,"pairs":pairs,
             "median_ratios":{k:statistics.median(p[k] for p in pairs) for k in ("decode_ratio","prefill_ratio","estimated_total_ratio")}}
 
+def validate_canary_reference(doc,native_build,fixture_hash):
+    """Reuse only a completed strict historical canary, never its timing evidence."""
+    def require(ok,message):
+        if not ok:raise RuntimeError("invalid historical canary reference: "+message)
+    require(doc.get("memory_policy")=="strict","not strict")
+    require(doc.get("status") in ("stopped","strict_complete_review_required"),"unexpected report status")
+    require(doc.get("fixture_sha256")==fixture_hash,"prompt identity")
+    old_build=doc.get("native_build",{})
+    require(old_build.get("revision")==native_build.get("revision") and
+            old_build.get("binaries")==native_build.get("binaries") and
+            bool(native_build.get("binaries",{}).get("ds4-bench")),"native build identity")
+    model=doc.get("model_verification",{})
+    require(model.get("sha256")==engine.PROFILE["model"]["sha256"] and
+            model.get("logical_bytes_hashed")==engine.PROFILE["model"]["bytes"],"model identity")
+    historical_build=doc.get("historical_build",{})
+    require(historical_build.get("kind") in ("reconstructed_historical_candidate","receipt_verified_historical_binary") and
+            bool(historical_build.get("binary_sha256")),"historical build receipt")
+    ref=doc.get("cases",{}).get("canary-historical-2048",{})
+    require(ref.get("arm")=="historical-2048" and ref.get("context")==2048 and
+            ref.get("tokens")==16 and ref.get("diagnostic") is True,"canary configuration")
+    require(ref.get("frontier_sha256")==EXPECTED,"known frontier hash")
+    hashes=ref.get("hashes")
+    require(isinstance(hashes,list) and len(hashes)==16 and
+            all(isinstance(h,str) and re.fullmatch(r"[0-9a-f]{16}",h) for h in hashes),"16 decode hashes")
+    require(ref.get("worker_audit",{}).get("status")=="pass" and
+            ref.get("effective_cache",{}).get("cache_experts")==701,"worker or cache audit")
+    memory=ref.get("memory",{})
+    require(memory.get("pressure_levels")==[1] and type(memory.get("swap_growth_bytes")) is int and
+            memory["swap_growth_bytes"]<=base.SWAP_LIMIT,"memory audit")
+    return ref
+
+
+def check_canary_parity(ref,result,arm):
+    if (result["hashes"]!=ref["hashes"] or result["frontier_sha256"]!=ref["frontier_sha256"]
+            or result["frontier_sha256"]!=EXPECTED):
+        raise RuntimeError("historical/current/context bitwise parity failed: "+arm)
+
+
 def argument_parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model",type=Path);p.add_argument("--build-dir",type=Path)
-    p.add_argument("--out",type=Path);p.add_argument("--historical-summary",type=Path)
+    p.add_argument("--out",type=Path)
+    reference=p.add_mutually_exclusive_group()
+    reference.add_argument("--historical-summary",type=Path)
+    reference.add_argument("--native-canary-reference-report",type=Path,
+                           help="Only run native-2048 canary against completed strict historical canary in this report")
     p.add_argument("--hash-mode",choices=("nocache","buffered"),default="nocache",
                    help="Verify model once using per-descriptor F_NOCACHE (default) or buffered read")
     p.add_argument("--force",action="store_true",help="Exploratory warning override; critical stops unless bounded observation requested")
@@ -168,12 +210,16 @@ def main():
     p=argument_parser();args=p.parse_args()
     if args.self_test:return self_test()
     if args.critical_grace_seconds and not args.force:p.error("critical observation requires --force")
+    if args.native_canary_reference_report and (args.force or args.critical_grace_seconds):
+        p.error("isolated native canary requires strict memory policy")
     if not(args.model and args.build_dir and args.out):p.error("model, build-dir, out required")
     if os.environ.get("GITHUB_ACTIONS","").lower()=="true":raise RuntimeError("physical run must be direct terminal")
     engine.host_check();os.umask(0o077)
     model=args.model.resolve();out=args.out.resolve();out.mkdir(parents=True,exist_ok=False)
     state={"status":"running","qualification":False,"memory_policy":"warning_override_exploratory" if args.force else "strict",
-           "source_revision":engine.git("rev-parse","HEAD").decode().strip(),"orders":ORDERS,
+           "source_revision":engine.git("rev-parse","HEAD").decode().strip(),
+           "scope":"native-2048-canary-only" if args.native_canary_reference_report else "three-arm-discriminator",
+           "orders":[] if args.native_canary_reference_report else ORDERS,
            "historical_reference_tps":20.09333,"cases":{},"hash_mode":args.hash_mode,
            "critical_observation":{"limit_seconds":args.critical_grace_seconds,
                                    "max_swap_growth_bytes":CriticalWindow.MAX_SWAP_GROWTH,"events":[]},
@@ -199,12 +245,25 @@ def main():
             stage("preflight");state["host_before"]=local.snapshot(base);save()
             guard(state["host_before"]["memory"])
             native,state["native_build"]=engine.verify_build(args.build_dir);save()
-            stage("historical_build")
-            hist,state["historical_build"],p0=historical_build(out,args.historical_summary)
-            fixture=hist/"speed-bench/promessi_sposi.txt"
-            fixture_hash=engine.digest(fixture)
-            if fixture_hash!=p0.w.EXPECTED_FIXTURE or fixture_hash!=engine.digest(native/"speed-bench/promessi_sposi.txt"):
-                raise RuntimeError("historical/current prompt identity mismatch")
+            reference_canary=None
+            if args.native_canary_reference_report:
+                stage("validate_historical_canary_reference")
+                raw_reference=args.native_canary_reference_report.read_bytes()
+                previous=json.loads(raw_reference)
+                hist=p0=None
+                fixture=native/"speed-bench/promessi_sposi.txt"
+                fixture_hash=engine.digest(fixture)
+                reference_canary=validate_canary_reference(previous,state["native_build"],fixture_hash)
+                state["historical_canary_reference"]={"report_sha256":hashlib.sha256(raw_reference).hexdigest(),
+                    "source_revision":previous.get("source_revision"),"historical_build":previous["historical_build"],
+                    "frontier_sha256":reference_canary["frontier_sha256"],"hashes":reference_canary["hashes"]}
+            else:
+                stage("historical_build")
+                hist,state["historical_build"],p0=historical_build(out,args.historical_summary)
+                fixture=hist/"speed-bench/promessi_sposi.txt"
+                fixture_hash=engine.digest(fixture)
+                if fixture_hash!=p0.w.EXPECTED_FIXTURE or fixture_hash!=engine.digest(native/"speed-bench/promessi_sposi.txt"):
+                    raise RuntimeError("historical/current prompt identity mismatch")
             state["fixture_sha256"]=fixture_hash;save()
             stage("verify_model_once")
             hash_before=local.snapshot(base);hash_samples=[]
@@ -294,12 +353,17 @@ def main():
                 state["cases"][name]=result;save()
                 base.write_json(dest/"result.json",result)
                 print("KN_REGRESSION_CASE="+json.dumps({"name":name,**result}),flush=True)
+            if reference_canary is not None:
+                case("canary-native-2048","native-2048",16,True)
+                check_canary_parity(reference_canary,state["cases"]["canary-native-2048"],"native-2048")
+                state["bitwise_canary"]="pass"
+                state["status"]="strict_canary_complete_review_required"
+                state["stage"]="done"
+                return
             for arm in ARMS:case("canary-"+arm,arm,16,True)
             ref=state["cases"]["canary-historical-2048"]
             for arm in ARMS:
-                r=state["cases"]["canary-"+arm]
-                if r["hashes"]!=ref["hashes"] or r["frontier_sha256"]!=ref["frontier_sha256"] or r["frontier_sha256"]!=EXPECTED:
-                    raise RuntimeError("historical/current/context bitwise parity failed: "+arm)
+                check_canary_parity(ref,state["cases"]["canary-"+arm],arm)
             state["bitwise_canary"]="pass";save()
             for i,order in enumerate(ORDERS,1):
                 for arm in order:case(f"p{i}-{arm}",arm,256,False)
@@ -319,6 +383,33 @@ def main():
 def self_test():
     assert argument_parser().parse_args([]).hash_mode=="nocache"
     assert argument_parser().parse_args(["--hash-mode","buffered"]).hash_mode=="buffered"
+    assert argument_parser().parse_args(["--native-canary-reference-report","r.json"]).native_canary_reference_report==Path("r.json")
+    import copy
+    build={"revision":"native-build","binaries":{"ds4-bench":"fixture-binary"}}
+    reference={"arm":"historical-2048","context":2048,"tokens":16,"diagnostic":True,
+               "frontier_sha256":EXPECTED,"hashes":["0"*16]*16,"worker_audit":{"status":"pass"},
+               "effective_cache":{"cache_experts":701},"memory":{"pressure_levels":[1],"swap_growth_bytes":0}}
+    prior={"memory_policy":"strict","status":"stopped","fixture_sha256":"fixture","native_build":build,
+           "model_verification":{"sha256":engine.PROFILE["model"]["sha256"],"logical_bytes_hashed":engine.PROFILE["model"]["bytes"]},
+           "historical_build":{"kind":"reconstructed_historical_candidate","binary_sha256":"historic-binary"},
+           "cases":{"canary-historical-2048":reference}}
+    assert validate_canary_reference(prior,build,"fixture")==reference
+    check_canary_parity(reference,reference,"native-2048")
+    for section,key,bad in (("","memory_policy","warning_override_exploratory"),
+                            ("","fixture_sha256","other"),("model_verification","sha256","other"),
+                            ("native_build","revision","different"),
+                            ("historical_build","binary_sha256",None),
+                            ("canary","frontier_sha256","other"),("canary","hashes",["bad"]),
+                            ("canary","memory",{"pressure_levels":[2],"swap_growth_bytes":0})):
+        invalid=copy.deepcopy(prior)
+        target=invalid["cases"]["canary-historical-2048"] if section=="canary" else invalid[section] if section else invalid
+        target[key]=bad
+        try:validate_canary_reference(invalid,build,"fixture")
+        except RuntimeError:pass
+        else:raise AssertionError("invalid historical canary admitted: "+key)
+    try:check_canary_parity(reference,{**reference,"hashes":["1"*16]*16},"native-2048")
+    except RuntimeError:pass
+    else:raise AssertionError("decode hash mismatch admitted")
     assert hash_memory_summary([{"pressure_level":1,"swap_used_bytes":0},{"pressure_level":None,"swap_used_bytes":None}],{"swap_used_bytes":0})=={"pressure_levels":[1,None],"swap_start_bytes":0,"swap_peak_bytes":0}
     assert hash_memory_summary([],{"swap_used_bytes":None})["swap_peak_bytes"] is None
     assert all(set(order)==set(ARMS) for order in ORDERS)
