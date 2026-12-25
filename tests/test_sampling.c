@@ -354,8 +354,185 @@ static void check_speculative_distribution(void) {
            (double)counts[2] / trials);
 }
 
+static void compare_topk_scalar_and_neon(const float *logits, uint32_t n,
+                                         float temperature, int top_k,
+                                         float top_p, float min_p,
+                                         const char *label) {
+    for (uint64_t seed = 0; seed < 32; seed++) {
+        uint64_t ref_rng = seed;
+        uint64_t scalar_rng = seed;
+        uint64_t neon_rng = seed;
+        const int ref = reference_sample(logits, n, temperature, top_k,
+                                         top_p, min_p, &ref_rng);
+        CHECK(setenv("DS4_CPU_DISABLE_NEON_TOPK", "1", 1) == 0,
+              "%s disable NEON top-k", label);
+        const int scalar = ds4_test_sample_logits(logits, n, temperature, top_k,
+                                                  top_p, min_p, &scalar_rng, NULL);
+        CHECK(unsetenv("DS4_CPU_DISABLE_NEON_TOPK") == 0,
+              "%s enable NEON top-k", label);
+        const int neon = ds4_test_sample_logits(logits, n, temperature, top_k,
+                                                top_p, min_p, &neon_rng, NULL);
+        CHECK(ref == scalar && ref == neon,
+              "%s n=%u k=%d seed=%llu ref=%d scalar=%d neon=%d",
+              label, n, top_k, (unsigned long long)seed, ref, scalar, neon);
+        CHECK(ref_rng == scalar_rng && ref_rng == neon_rng,
+              "%s n=%u k=%d seed=%llu RNG ref=%llu scalar=%llu neon=%llu",
+              label, n, top_k, (unsigned long long)seed,
+              (unsigned long long)ref_rng,
+              (unsigned long long)scalar_rng,
+              (unsigned long long)neon_rng);
+    }
+}
+
+static void check_neon_topk_edge_cases(void) {
+    const int top_ks[] = {1, 15, 16, 17, 20, 50, 1024};
+    const uint32_t vocabs[] = {31, 32, 33, 64, 65, 257, 4096};
+    for (size_t vi = 0; vi < sizeof(vocabs) / sizeof(vocabs[0]); vi++) {
+        const uint32_t n = vocabs[vi];
+        float *buf = malloc((size_t)n * sizeof(*buf));
+        CHECK(buf != NULL, "NEON edge vocab alloc %u", n);
+        if (!buf) return;
+        fill_logits(buf, n, 0x9e3779b97f4a7c15ULL ^ (uint64_t)n);
+        if (n >= 16) buf[0] = -0.0f;
+        if (n >= 17) buf[16] = +0.0f;
+        if (n >= 20) buf[n - 1] = 250.0f; /* late winner in tail */
+        if (n >= 33) {
+            buf[15] = INFINITY;
+            buf[31] = -INFINITY;
+            buf[32] = NAN;
+            buf[n - 3] = 249.5f;
+        }
+        for (size_t ki = 0; ki < sizeof(top_ks) / sizeof(top_ks[0]); ki++) {
+            const int k = top_ks[ki];
+            compare_topk_scalar_and_neon(buf, n, 0.7f, k, 0.8f, 0.0f, "qwen4-chat-edge");
+            compare_topk_scalar_and_neon(buf, n, 1.0f, k, 0.95f, 0.0f, "qwen4-think-edge");
+        }
+        /* Extreme temperatures */
+        compare_topk_scalar_and_neon(buf, n, 0.01f, 20, 0.8f, 0.0f, "low-temp-edge");
+        compare_topk_scalar_and_neon(buf, n, 100.0f, 20, 0.95f, 0.0f, "high-temp-edge");
+        free(buf);
+    }
+
+    /* Ties at cutoff across 16-lane boundaries and tail, plus signed zeros. */
+    float ties[81];
+    for (uint32_t i = 0; i < 81; i++) ties[i] = -0.0f;
+    ties[0] = 5.0f;
+    ties[15] = 0.0f;
+    ties[16] = 0.0f;
+    ties[32] = -0.0f;
+    ties[48] = +0.0f;
+    ties[79] = 0.0f;
+    ties[80] = 0.0f;
+    compare_topk_scalar_and_neon(ties, 81, 0.7f, 20, 0.8f, 0.0f, "cutoff-ties-signed-zero");
+    ties[17] = NAN;
+    ties[33] = -INFINITY;
+    ties[49] = INFINITY;
+    ties[80] = INFINITY;
+    compare_topk_scalar_and_neon(ties, 81, 1.0f, 16, 0.95f, 0.0f, "cutoff-ties-nonfinite");
+
+    /* Presence-penalty-adjusted Qwen4-sized logits (248,320 vocab). */
+    const uint32_t qwen_n = 248320u;
+    float *qwen_logits = malloc((size_t)qwen_n * sizeof(*qwen_logits));
+    float *qwen_penalized = malloc((size_t)qwen_n * sizeof(*qwen_penalized));
+    float *presence_bias = calloc((size_t)qwen_n, sizeof(*presence_bias));
+    CHECK(qwen_logits && qwen_penalized && presence_bias, "Qwen4 vocab alloc");
+    if (!qwen_logits || !qwen_penalized || !presence_bias) {
+        free(qwen_logits);
+        free(qwen_penalized);
+        free(presence_bias);
+        return;
+    }
+    fill_logits(qwen_logits, qwen_n, 0xabcdef0123456789ULL);
+    for (uint32_t i = 0; i < qwen_n; i += 97u) presence_bias[i] = 1.5f;
+    for (uint32_t i = 0; i < qwen_n; i++) qwen_penalized[i] = qwen_logits[i] - presence_bias[i];
+    compare_topk_scalar_and_neon(qwen_logits, qwen_n, 0.7f, 20, 0.8f, 0.0f, "qwen4-248k-chat");
+    compare_topk_scalar_and_neon(qwen_penalized, qwen_n, 0.7f, 20, 0.8f, 0.0f, "qwen4-248k-chat-penalty");
+    compare_topk_scalar_and_neon(qwen_logits, qwen_n, 1.0f, 20, 0.95f, 0.0f, "qwen4-248k-think");
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    {
+        uint64_t rng = 42u;
+        CHECK(unsetenv("DS4_CPU_DISABLE_NEON_TOPK") == 0, "enable NEON for stats");
+        ds4_test_neon_topk_reset_stats();
+        (void)ds4_test_sample_logits(qwen_logits, qwen_n, 0.7f, 20, 0.8f, 0.0f, &rng, NULL);
+        CHECK(ds4_test_neon_topk_skip_count() > 0u,
+              "NEON top-k skip counter should be > 0 on 248320 logits");
+
+        /* Force at least one fallback chunk with a late winner and +Inf. */
+        qwen_logits[qwen_n - 100u] = INFINITY;
+        qwen_logits[qwen_n - 32u] = 500.0f;
+        ds4_test_neon_topk_reset_stats();
+        (void)ds4_test_sample_logits(qwen_logits, qwen_n, 0.7f, 20, 0.8f, 0.0f, &rng, NULL);
+        CHECK(ds4_test_neon_topk_fallback_count() > 0u,
+              "NEON top-k fallback counter should be > 0 on late winner/+Inf");
+
+        CHECK(setenv("DS4_CPU_DISABLE_NEON_TOPK", "1", 1) == 0, "disable NEON for stats");
+        ds4_test_neon_topk_reset_stats();
+        (void)ds4_test_sample_logits(qwen_logits, qwen_n, 0.7f, 20, 0.8f, 0.0f, &rng, NULL);
+        CHECK(ds4_test_neon_topk_skip_count() == 0u &&
+              ds4_test_neon_topk_fallback_count() == 0u,
+              "disabled NEON top-k must leave SIMD counters at 0");
+        CHECK(unsetenv("DS4_CPU_DISABLE_NEON_TOPK") == 0, "restore NEON after stats");
+        /* Restore mutated tail values before microbenchmark. */
+        fill_logits(qwen_logits, qwen_n, 0xabcdef0123456789ULL);
+    }
+#endif
+
+    /* Qwen4-sized microbenchmark (plain and with simulated presence_penalty=1.5). */
+    const int warmup = 10;
+    const int iters = 200;
+    uint64_t bench_checksum = 0;
+    for (int with_penalty = 0; with_penalty <= 1; with_penalty++) {
+        for (int i = 0; i < warmup; i++) {
+            uint64_t rng = (uint64_t)i + 1u;
+            bench_checksum += (uint64_t)ds4_test_sample_logits(
+                qwen_logits, qwen_n, 0.7f, 20, 0.8f, 0.0f, &rng, NULL);
+        }
+        CHECK(setenv("DS4_CPU_DISABLE_NEON_TOPK", "1", 1) == 0, "bench scalar");
+        uint64_t scalar_rng = 0x5150ULL;
+        double t0 = now_sec();
+        for (int i = 0; i < iters; i++) {
+            const float *src = qwen_logits;
+            if (with_penalty) {
+                for (uint32_t j = 0; j < qwen_n; j++)
+                    qwen_penalized[j] = qwen_logits[j] - presence_bias[j];
+                src = qwen_penalized;
+            }
+            bench_checksum += (uint64_t)ds4_test_sample_logits(
+                src, qwen_n, 0.7f, 20, 0.8f, 0.0f, &scalar_rng, NULL);
+        }
+        const double scalar_us = (now_sec() - t0) * 1.0e6 / (double)iters;
+
+        CHECK(unsetenv("DS4_CPU_DISABLE_NEON_TOPK") == 0, "bench neon");
+        uint64_t neon_rng = 0x5150ULL;
+        t0 = now_sec();
+        for (int i = 0; i < iters; i++) {
+            const float *src = qwen_logits;
+            if (with_penalty) {
+                for (uint32_t j = 0; j < qwen_n; j++)
+                    qwen_penalized[j] = qwen_logits[j] - presence_bias[j];
+                src = qwen_penalized;
+            }
+            bench_checksum += (uint64_t)ds4_test_sample_logits(
+                src, qwen_n, 0.7f, 20, 0.8f, 0.0f, &neon_rng, NULL);
+        }
+        const double neon_us = (now_sec() - t0) * 1.0e6 / (double)iters;
+        CHECK(scalar_rng == neon_rng, "qwen4 bench RNG mismatch penalty=%d", with_penalty);
+        printf("qwen4 top-k=20 (248320, penalty=%s): scalar %.2f us/call, neon %.2f us/call, %.2fx, checksum=%llu\n",
+               with_penalty ? "1.5" : "0.0",
+               scalar_us, neon_us,
+               neon_us > 0.0 ? scalar_us / neon_us : 0.0,
+               (unsigned long long)bench_checksum);
+    }
+
+    free(presence_bias);
+    free(qwen_penalized);
+    free(qwen_logits);
+}
+
 int main(void) {
     check_speculative_distribution();
+    check_neon_topk_edge_cases();
     const uint32_t semantic_n = 4096;
     float *logits = malloc((size_t)semantic_n * sizeof(*logits));
     float *scratch = malloc((size_t)semantic_n * sizeof(*scratch));

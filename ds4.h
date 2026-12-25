@@ -542,6 +542,9 @@ int ds4_test_speculative_delta_sample(const float *target_logits,
                                       float *target_probs);
 int ds4_test_argmax_excluding_logits(const float *logits, uint32_t n_vocab,
                                      int excluded_id);
+void ds4_test_neon_topk_reset_stats(void);
+uint64_t ds4_test_neon_topk_skip_count(void);
+uint64_t ds4_test_neon_topk_fallback_count(void);
 uint64_t ds4_test_mixed_native_count(void);
 uint64_t ds4_test_ds41_batch_count(void);
 #endif

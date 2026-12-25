@@ -47233,6 +47233,11 @@ static int sample_full_vocab(
     return id;
 }
 
+#ifdef DS4_TEST_HOOKS
+static uint64_t g_test_neon_topk_skips = 0;
+static uint64_t g_test_neon_topk_fallbacks = 0;
+#endif
+
 static int sample_top_p_min_p(
         const float *logits,
         uint32_t     n_vocab,
@@ -47261,11 +47266,11 @@ static int sample_top_p_min_p(
     int ids[1024];
     float vals[1024];
     int n = 0;
-    for (uint32_t i = 0; i < n_vocab; i++) {
+    uint32_t i = 0;
+    for (; i < n_vocab && n < top_k; i++) {
         float v = logits[i];
         if (!isfinite(v)) continue;
-        if (n == top_k && v <= vals[n - 1]) continue;
-        int j = n < top_k ? n++ : n - 1;
+        int j = n++;
         while (j > 0 && vals[j - 1] < v) {
             vals[j] = vals[j - 1];
             ids[j] = ids[j - 1];
@@ -47273,6 +47278,62 @@ static int sample_top_p_min_p(
         }
         vals[j] = v;
         ids[j] = (int)i;
+    }
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    if (n == top_k && getenv("DS4_CPU_DISABLE_NEON_TOPK") == NULL) {
+        float32x4_t vcut = vdupq_n_f32(vals[top_k - 1]);
+        while (i + 16u <= n_vocab) {
+            const float32x4_t a = vld1q_f32(logits + i);
+            const float32x4_t b = vld1q_f32(logits + i + 4u);
+            const float32x4_t c = vld1q_f32(logits + i + 8u);
+            const float32x4_t d = vld1q_f32(logits + i + 12u);
+            /* Ordered >: false for <= cutoff, -Inf, NaN, and -0.0 vs +0.0;
+             * true for > cutoff (and +Inf, which scalar !isfinite rejects). */
+            const uint32x4_t ma = vcgtq_f32(a, vcut);
+            const uint32x4_t mb = vcgtq_f32(b, vcut);
+            const uint32x4_t mc = vcgtq_f32(c, vcut);
+            const uint32x4_t md = vcgtq_f32(d, vcut);
+            const uint32x4_t any = vorrq_u32(vorrq_u32(ma, mb), vorrq_u32(mc, md));
+            if (vmaxvq_u32(any) == 0u) {
+#ifdef DS4_TEST_HOOKS
+                g_test_neon_topk_skips++;
+#endif
+                i += 16u;
+                continue;
+            }
+#ifdef DS4_TEST_HOOKS
+            g_test_neon_topk_fallbacks++;
+#endif
+            for (uint32_t k = 0; k < 16u; k++) {
+                const float v = logits[i + k];
+                if (!isfinite(v) || v <= vals[top_k - 1]) continue;
+                int j = top_k - 1;
+                while (j > 0 && vals[j - 1] < v) {
+                    vals[j] = vals[j - 1];
+                    ids[j] = ids[j - 1];
+                    j--;
+                }
+                vals[j] = v;
+                ids[j] = (int)(i + k);
+            }
+            vcut = vdupq_n_f32(vals[top_k - 1]);
+            i += 16u;
+        }
+    }
+#endif
+    if (n == top_k) {
+        for (; i < n_vocab; i++) {
+            const float v = logits[i];
+            if (!isfinite(v) || v <= vals[top_k - 1]) continue;
+            int j = top_k - 1;
+            while (j > 0 && vals[j - 1] < v) {
+                vals[j] = vals[j - 1];
+                ids[j] = ids[j - 1];
+                j--;
+            }
+            vals[j] = v;
+            ids[j] = (int)i;
+        }
     }
     if (n == 0) return sample_argmax(logits, n_vocab);
 
@@ -47313,6 +47374,19 @@ int ds4_test_sample_logits(const float *logits, uint32_t n_vocab,
     if (!logits || !rng || n_vocab == 0) return -1;
     return sample_top_p_min_p(logits, n_vocab, temperature, top_k,
                               top_p, min_p, rng, prob_scratch);
+}
+
+void ds4_test_neon_topk_reset_stats(void) {
+    g_test_neon_topk_skips = 0;
+    g_test_neon_topk_fallbacks = 0;
+}
+
+uint64_t ds4_test_neon_topk_skip_count(void) {
+    return g_test_neon_topk_skips;
+}
+
+uint64_t ds4_test_neon_topk_fallback_count(void) {
+    return g_test_neon_topk_fallbacks;
 }
 
 int ds4_test_sampling_probabilities(const float *logits, uint32_t n_vocab,
