@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "id": "qwen4-m6-32gb-static2-mtp-research",
+  "status": "research_profile_not_qualified",
+  "control_profile": "qwen4-m6-32gb-static2",
+  "model": {
+    "id": "qwen4-35b-a3b",
+    "bytes": 66253568128,
+    "sha256": "9f4ec1d7a5d00d838ff14ba914076367dd5fa9e58bcb502d0b958de1673ba956"
+  },
+  "hardware": {
+    "model": "Mac18,5",
+    "ram_bytes": 34359738368,
+    "backend": "metal"
+  },
+  "cache": {
+    "mode": "static",
+    "target_gib": 2,
+    "effective_experts": 701,
+    "prefill_chunk": 128,
+    "policies": [
+      "static",
+      "cold-grow"
+    ],
+    "cold_gib": 1,
+    "cold_experts": 94,
+    "default_policy": "static"
+  },
+  "workers": {
+    "count": 4,
+    "qos": "utility"
+  },
+  "context": {
+    "default": 4096,
+    "allowed": [
+      4096,
+      8192
+    ]
+  },
+  "mtp": {
+    "enabled": true,
+    "cli_flags": [
+      "--mtp",
+      "--mtp-timing",
+      "--mtp-exact-sampling"
+    ],
+    "server_flags": [
+      "--mtp",
+      "--mtp-timing",
+      "--mtp-exact-sampling"
+    ],
+    "prefill_policies": [
+      "auto",
+      "off"
+    ],
+    "default_prefill_policy": "auto",
+    "depth_modes": [
+      "auto",
+      "2",
+      "3"
+    ],
+    "default_depth_mode": "auto",
+    "draft_rows_modes": [
+      "adaptive",
+      "full"
+    ],
+    "default_draft_rows_mode": "adaptive",
+    "estimated_extra_graph_mib": {
+      "greedy_depth2": 67.5,
+      "exact_sampling_or_depth3": 130.6
+    },
+    "notes": [
+      "Layer 40 KV cache is already allocated in static2",
+      "Exact sampling forces depth=2 in ds4.c",
+      "Adaptive draft prefix uses 98304 rows unless >=2 of last 32 tokens exceed 98303"
+    ]
+  },
+  "session_count": 1,
+  "source_base": "bcead18b6733f7a18f88660a659490a7e6e1738c",
+  "phase_patch_sha256": "40c77fc94e596ab589b18faedeb2b7b84cd67ab1e257a796136fe4a27778fe78"
+}
