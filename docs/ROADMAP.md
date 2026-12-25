@@ -1,8 +1,8 @@
 # Technical roadmap
 
 Status: accepted technical direction / exploratory physical implementation in progress; formal qualification open  
-Last updated: 2026-12-11  
-Scope: low-level, independently runnable Metal-first LLM inference engine. See [execution board](EXECUTION.md) for task status and dependencies. See [current project status](STATUS.md), [indexed research evidence](research/EVIDENCE-REGISTER.md), and [active P0 protocol](research/P0-QUALIFICATION.md) for experimental results and decisions. The milestone gates below remain unchanged.
+Last updated: 2026-12-25
+Scope: low-level, independently runnable Metal-first LLM inference engine. See [execution board](EXECUTION.md) for task status and dependencies. See [current project status](STATUS.md), [indexed research evidence](research/EVIDENCE-REGISTER.md), and [active P0 protocol](research/P0-QUALIFICATION.md) for experimental results and decisions. Current research priority and upstream intake: [M6 optimization plan](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md). The milestone gates below remain unchanged.
 
 ## 1. Product and research boundary
 
@@ -18,7 +18,7 @@ First deliverable: build original DS4 on Apple Silicon using its Makefile, prese
 
 ## 3. Physical baseline and acceptance (M1)
 
-Target: existing 32 GiB Mac; record actual chip, macOS, GPU cores, memory, SSD and load. Reuse local Qwen4-35B-A3B-Q4_K-Routed-BF16.gguf, read-only, with SHA-256 verified once before controlled runs. Upstream document reports 60.86 GiB artifact, 38.15 GiB BF16 n-gram table, 22.71 GiB other weights. This is serialized size, not memory footprint. 40 trunk layers + one MTP layer, 8/256 selected experts. Source: [DS4 Qwen4 guide](https://github.com/antirez/ds4/blob/807d81acad0eef16bf07fd2b15bc2c502b68e5e3/docs/QWEN4_35B.md).
+Target: existing 32 GiB Mac; record actual chip, macOS, GPU cores, memory, SSD and load. Reuse local Qwen4-35B-A3B-Q4_K-Routed-BF16.gguf, read-only, with SHA-256 verified once before controlled runs. The pinned upstream text-only guide reports 60.86 GiB artifact, 38.15 GiB BF16 n-gram table, 22.71 GiB other weights. The inventoried profile instead identifies the updated 61.70 GiB artifact (same text weights plus appended BF16 vision encoder), which remains read-only and text-only in the current engine; see the M6 plan for the exact hash/provenance. This is serialized size, not memory footprint. 40 trunk layers + one MTP layer, 8/256 selected experts. Source: [DS4 Qwen4 guide](https://github.com/antirez/ds4/blob/807d81acad0eef16bf07fd2b15bc2c502b68e5e3/docs/QWEN4_35B.md).
 
 Two separate comparisons:
 1. Unchanged external upstream executable vs imported unmodified build: same artifact, template, exact prompt tokens, context, prefill chunk, effective cache, MTP off, sampler/seed, output length and host.
@@ -59,4 +59,4 @@ After standalone native qualification, expose stable loopback OpenAI-compatible 
 
 ## 7. Release and research discipline
 
-M0–M3 are parity-first; no performance rewrite hidden inside refactor. M4 is evidence-first optimization, M5 second-model generalization, M6 integration/release. Tag immutable reference and accepted candidates; no force-moving release refs. Maintain an upstream comparison path. Never advertise unsupported models or hardware. Exploratory artifacts and physical measurements exist; formal release qualification remains open. See [execution board](EXECUTION.md) for the DAG, parallel lanes and gates.
+Main is the shared research/integration base, not a release or a change of runtime defaults. Keep the frozen reference and isolated experimental branches. M0–M3 are parity-first; no performance rewrite hidden inside refactor. M4 is evidence-first optimization, M5 second-model generalization, M6 integration/release. Tag immutable reference and accepted candidates; no force-moving release refs. Maintain an upstream comparison path. Never advertise unsupported models or hardware. Exploratory artifacts and physical measurements exist; formal release qualification remains open. See [execution board](EXECUTION.md) for the DAG, parallel lanes and gates.

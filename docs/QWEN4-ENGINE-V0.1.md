@@ -1,11 +1,11 @@
 # Qwen4 engine v0.1 — integration candidate
 
-KN-06/08/13/14/15/17/22. Base `437dc200dacfd4883db70c0dcede6f956f193f84`. No production default or release promotion. Preserve research branches and main.
+KN-06/08/13/14/15/17/22. Base `437dc200dacfd4883db70c0dcede6f956f193f84`. No production default or release promotion. The materialized candidate and subsequent experimental policy are consolidated on main; preserve reference and research branches.
 
 ## Selected runtime
 - Same 61.70 GiB Qwen4 GGUF, Metal on Mac18,5 / 32 GiB, no MTP.
 - Ordered resident bitmap, four persistent Utility workers, chunk 128, static 2 GiB cache including staging (701 experts).
-- Static serving is deliberately not the phase-D benchmark: phase D remains restricted to its original one-frontier benchmark. Safe per-request shrink/retention is a separate task.
+- Static serving is the default, distinct from the original phase-D one-frontier benchmark. Engine-lifetime cold-grow is an explicit research-only opt-in in the current profile; no populated shrink. Safe per-request shrink/retention is a separate task.
 - No MoE Down/GDN candidate, no new quantization, no controller, no cache 4–12 GiB default.
 - Source is materialized once, then committed; builds archive that committed source. Serving consumes a prebuilt, hash-checked binary and never applies patches.
 
@@ -15,7 +15,7 @@ The source materialization was committed at `3503e37418943afd360a7971e22c88c0735
 ```bash
 cd "$HOME/Personal/korgis-native"
 git fetch origin
-git switch integration/qwen4-engine-v0.1
+git switch main
 git pull --ff-only
 python3 scripts/qwen4_engine.py self-test
 ```
@@ -53,4 +53,6 @@ For CLI use a short prompt file that fits the allocated context, rather than the
 2. Free-generation reference parity with matched sampling, all thinking modes, repeated requests, context 4096/8192, truncation and cleanup; retain HTTP and worker audit.
 3. Exclusive physical comparison versus frozen DS4 and existing static launcher; report TTFT, decode, I/O, memory, slow regime count, every failed run. Forced runs cannot close strict qualification.
 4. Phase-D per-request lifecycle: design quiescence and retention/shrink, test repeated requests and exact parity before promotion. No blind patch reuse.
-5. Extract model-specific/runtime boundaries incrementally after static baseline, then integrate only after gate review. main remains untouched.
+5. Extract model-specific/runtime boundaries incrementally after static baseline, then integrate only after gate review. main is the research integration base; release/default activation remains a separate review.
+
+For new research campaigns, see the [M6 upstream optimization plan](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md). Static2 remains the control; no new MTP or NEON support is implied by these instructions. Retain the exact pre-existing build/manifest if a benchmark is still running.

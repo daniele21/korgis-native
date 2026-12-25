@@ -1,16 +1,17 @@
 # Documentation index
 
-Updated 2026-12-11. This index is the entry point; the technical roadmap and execution board remain canonical for scope and formal gates.
+Updated 2026-12-25. This index is the entry point; the technical roadmap and execution board remain canonical for scope and formal gates.
 
 | Document | Purpose |
 |---|---|
+| [M6 upstream optimization plan (2026-12-25)](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md) | Current priorities, upstream candidates, research design and gates |
 | [Current status](STATUS.md) | Objective, actual performance, qualification and limitations |
 | [Evidence register](research/EVIDENCE-REGISTER.md) | Findings by subsystem, measured outcomes, negative results, provenance |
 | [Physical P0 results](research/2026-12-11-p0-physical-results.md) | Reviewed matched P0 results and 2–12 GiB capacity sweep |
 | [Same-weight consolidation](research/2026-12-11-same-weight-consolidation.md) | Selected research configurations, physical P0-6A results and dashboard |
 | [P0-6A GEMV roofline](research/P0-6A-GEMV-ROOFLINE.md) | Reviewed P0-5 hotspots and real-weight bandwidth reference |
 | [P0-5 operator profile](research/P0-5-OPERATOR-PROFILE.md) | Producer-attributed Metal encoder diagnostics and review gates |
-| [P0 campaign](research/P0-QUALIFICATION.md) | Next experiments, reproducible commands, decision gates |
+| [P0 campaign](research/P0-QUALIFICATION.md) | Historical experiments, reproducible commands, decision gates |
 | [Technical roadmap](ROADMAP.md) | Scope, architecture, release criteria |
 | [Execution board](EXECUTION.md) | Formal dependency and gate status; active exploratory lanes |
 | [Benchmark protocol](BENCHMARK-PROTOCOL.md) | Measurement and parity methodology |
@@ -34,3 +35,6 @@ For each new experiment record its source/binary identity, configuration, worklo
 - [Qwen4 engine v0.1 integration](QWEN4-ENGINE-V0.1.md) — selected static profile, one-time source materialization, reusable build, qualification gates.
 
 - [Qwen4 phase-aware native execution](research/QWEN4-NATIVE-PHASE-POLICY.md) — opt-in engine-lifetime cold grow, independent of HTTP.
+
+- [Persistent HTTP engine](research/QWEN4-PERSISTENT-ENGINE.md) — strict bidirectional cache-policy confirmation and limits.
+- [Silicon Core brand kit](../brand/README.md) — visual identity and evidence figures.

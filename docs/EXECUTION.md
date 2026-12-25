@@ -1,6 +1,6 @@
 # Execution board
 
-Last updated: 2026-12-17  
+Last updated: 2026-12-25
 Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. Candidate source import and exploratory physical inference verified; formal provenance, full baseline and release qualification remain open.
 
 ## Working model
@@ -118,7 +118,7 @@ First coordination checkpoint: KN-00 through KN-04, then dispatch KN-05/06/07 as
 
 ## Current exploratory research lanes (2026-12-11)
 
-The chronological checkpoints have moved to [EXECUTION-HISTORY.md](EXECUTION-HISTORY.md); no historical evidence removed. See [current status](STATUS.md), [evidence register](research/EVIDENCE-REGISTER.md), and [P0 qualification](research/P0-QUALIFICATION.md).
+The following December 11 lanes are historical checkpoints; see the December 25 active plan below. The chronological checkpoints have moved to [EXECUTION-HISTORY.md](EXECUTION-HISTORY.md); no historical evidence removed. See [current status](STATUS.md), [evidence register](research/EVIDENCE-REGISTER.md), and [P0 qualification](research/P0-QUALIFICATION.md).
 
 | Priority | Task association | Owner / scope | State |
 |---|---|---|---|
@@ -171,3 +171,29 @@ Phase-policy source commit 87fb9970f369cd4044ea45205d4b6ff1099a49ae, hosted offl
 2026-12-17 KN-08/17/22: isolated static 2048 also stopped at pressure 2, zero swap after 9 emitted decode hashes (9/9 historical match). No growth necessary; isolated wired deltas +6.935/+6.921 GiB cold-grow/static, compressor occupied +5.266/+5.485 GiB, whole-host only. Source audit: locked static/expert memory, buffered runtime expert pread vs isolated n-gram/hash no-cache descriptors. Next P0 on `experiment/qwen4-native-phase-policy` (base `6e38327f481a111443b03a4468cf19bec547a500`): one isolated strict static 1 GiB target / expected 94 experts, phase cache stats and partial observation saved even on guard stop; no rebuild/native edit, no timing qualification. Offline tests, mocked strict stop/partial report, and actual reference/pasted prefix checks PASS. If warning recurs, stop capacity retries and investigate read-ahead/live memory attribution. [Evidence and source audit](research/QWEN4-NATIVE-PHASE-POLICY.md#2026-12-17--strict-static-refusal-and-reduced-residency-discriminator). Formal tasks/gates unchanged.
 
 2026-12-17 KN-08/17/22: reduced-cache isolated static 1 GiB admitted 94 experts with four-worker audit PASS but stopped at pressure 2, zero swap before observed decode/phase completion. Wired +5.799 GiB (about 1.12 GiB below static 2 GiB) while occupied compressor +5.290 GiB; no expert pread volume captured. Stop capacity retries. Source audit: Qwen4 selects direct staging if unique experts exceed capacity; selected-batch path already omits serial read-ahead, so generic read-ahead OFF is not a discriminating prefill intervention. Retrospective full HTTP evidence: seven of eight successful arms started with 3.39–4.64 GiB anonymous occupancy vs ~14.92–16.92 GiB for three isolated stopped canaries; distinct workloads and host regimes, not causality. Active next P0 on `experiment/qwen4-native-phase-policy` (base `e37747c2146230bad546c89f270972621ba2bac1`): read-only host process/VM attribution before more inference; consider live phase attribution and dedicated expert-read no-cache experiment only after review. No native/source/default promotion or timing campaign. [Evidence and next gate](research/QWEN4-NATIVE-PHASE-POLICY.md#2026-12-17--reduced-cache-refusal-host-state-comparison-and-attribution-gate). Formal gates unchanged.
+## Documentation and identity lane
+
+| ID | Owner / branch | State | Scope and exit evidence |
+|---|---|---|---|
+| KN-BRAND-01 | Documentation / `feature/kn-brand-kit` | REVIEW | [PR #2](https://github.com/daniele21/korgis-native/pull/2): Silicon Core brand kit, README entry point, evidence and conceptual architecture SVGs. Base research commit `7ca5feb34bdb9b0899ff05fd86fe70f8c92c96fa`. No engine changes; no physical inference qualification required. Verify links, SVG validity, consistency with reviewed P0 results and GitHub rendering before integration. No technical gate closure. |
+
+## December 25 main consolidation and active optimization plan
+
+Integration lane `integration/qwen4-main-consolidation`: latest phase-policy base `79e6107b1349eec7ac0754521d4a014970b77636` (includes v0.1, HTTP, phase/cache research, import and foundation); independently merged brand head `e8c5d8790060ab80b365eab8e5303d2502d3f844`. Resolve README/status links and retain all December 17 evidence. Consolidate research source into main, not a release/default promotion; retain upstream pin and frozen baseline. No physical qualification is implied. The source/profile identity and working defaults must stay unchanged. Review of KN-BRAND-01 static assets is part of consolidation; full GitHub visual review remains separate.
+
+[Detailed M6 upstream optimization plan](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md) is the canonical active research specification. The states below concern bounded exploratory lanes; existing formal KN task dependencies and gates above remain open/unmodified.
+
+| Lane | KN association | State | Write scope / next action |
+|---|---|---|---|
+| P0-0 host attribution | KN-07/08/17 | READY read-only; physical BLOCKED until exclusive quiet host | Review prior refusals, attribute host memory, strict canary and baseline; no repeated cache escalation |
+| P0-A NEON top-k | KN-06/19 | READY offline | Small sampler patch, scalar A/B and exact RNG tests; distinct candidate branch from main; physical only after P0-0 |
+| P0-B MTP feasibility | KN-06/14/21 | READY design/audit | Separate opt-in profile, verify existing native predictor and tests, account memory, matched on/off after P0-0 |
+| P0-C streamed overlap | KN-14/17/18 | READY read-only audit; implementation gated | Trace shared Metal/cache scheduling, C1 early submit then C2 progressive dispatch only with evidence |
+| P0-D M6 path audit | KN-19 | READY read-only audit; implementation gated | Actual device capabilities, shapes, dispatch and hotspot inventory; coordinate shared Metal edits with P0-C |
+| P1-E session replay | KN-06/14/26 | DEFERRED for implementation | Separate checkpoint and raw-call replay correctness; audit independently |
+| P1-F tokenizer | KN-06/07 | DEFERRED | Measure CPU tokenization fraction first |
+| Combined candidate | KN-22/26 | BLOCKED | Individual correctness, strict physical, MCB parity and combined Pareto review before any release decision |
+
+Do not dispatch inference while another MCB/server job occupies the Mac. Use existing guarded launchers, unique manifests and exact binary identity; a forced warning-override campaign cannot close strict qualification. No new experiments have been implemented or executed by the plan itself.
+
+Consolidation review checks (Linux, model-free): ten native source manifest hashes verified, cache-policy C fixture passed, engine/HTTP/phase/regression/warm/P0 runner self-tests passed, Python syntax checks passed, C core syntax with and without DS4_NO_GPU passed, local documentation links/anchors and nine SVGs validated. No native Metal compilation, physical Mac test or new MCB run; no formal gate closed. Existing static2 source and profiles unchanged; no new CI workflows.
