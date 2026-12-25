@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "profile_id": "qwen4-m6-32gb-static2-p0-candidate",
+  "status": "consolidated_candidate_not_qualified",
+  "base_commit": "f2be9f8",
+  "included_lanes": [
+    "P0-A (#1422, #1469)",
+    "P0-B (opt-in MTP profile)",
+    "P1-E (#1410, #1471, #1408)"
+  ],
+  "excluded_lanes": [
+    "P0-C v1 (286e7d8, ITERATE)",
+    "P0-D PLAIN_MV_NR0 (neutral)"
+  ],
+  "files": {
+    "Makefile": "5f686be486f68053a02aea565b68feb947d0e08e04ce13ceb3fc2d95b9276929",
+    "ds4.c": "27a1b3b289733fc4e826f2d7f5ec96f14cdf0c3e1893f655367a48dd5bfefa6f",
+    "ds4.h": "1c5c775bfbac4cac40bbedebafd77aa151ff9e7d051825771773c1dd8925de8e",
+    "ds4_bench.c": "d52c8190c04e0c07b65d0e67de992374040b60e40fd00aaf2af4c208b92432f0",
+    "ds4_cli.c": "68606a43979a5171291b3a271644102cdec8d92b82fd6aef80398a87d34d4cc2",
+    "ds4_gpu.h": "26edca34770e5eafd8dd901fbc94b980681cc4e46a9f497402eb6f469e4c7fec",
+    "ds4_kvstore.c": "22228f17adc0fce2bf0fef98d288af1576b1500334ae93693f15d5663123ee8e",
+    "ds4_metal.m": "fec872f79170563a5852a70481157066d281ede329b7776652593bc45f59a1ee",
+    "ds4_server.c": "c0835aeed7d5361f2865a3c02bd206d677ddf69e8bb52ad7b82145286e2d0140",
+    "kn_qwen4_cache_policy.h": "e759b0db2e25b0007faee26b3a3828cbc38ae1f9baf761af055c23747d6a9a6f",
+    "metal/qwen4.metal": "9121d4bb54ba816f21b5219e20692f0fa2607fc06619318fb9b65e33c644bde4",
+    "tests/test_sampling.c": "4924c8d7dab27c43024c7d86c1568880486a2a609a02e9c3e6394bea90037bf8"
+  }
+}

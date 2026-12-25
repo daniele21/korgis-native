@@ -86,3 +86,25 @@ Adapt `#1489`'s slab residency tracking (`g_stream_expert_cache_nonslab_entries`
 | **S0 (synthetic)** | Extend `tests/test_qwen4_ssd_experts.c` (all-resident, all-missing, mixed, duplicate routes, null-address skip, error drain, eviction race) | Byte-exact output vectors; verify optimistic fast path and fallback path actually executed. |
 | **S1 (strict canary)** | 16-token teacher-forced bitwise canary via `run-qwen4-regression-local.py` | Full-vocabulary logit hashes match `static2` reference bit-for-bit; normal pressure, zero swap growth. |
 | **S2 / S3 (paired A/B)** | 2 screen pairs → 6 balanced AB/BA pairs (`512/256` fixture, `ctx 4096`, `static2`), **MTP off** and **MTP on** separately | Target ≥10% reduction in critical-path wait or clear decode/end-to-end gain; no memory/pressure regression; retain `DS4_METAL_DISABLE_QWEN4_OPTIMISTIC_MOE=1` until promoted. |
+
+---
+
+## 6. Measured v1 Outcome (2026-12-25, branch `experiment/p0c-optimistic-moe` @ `286e7d8`)
+
+**Decision: `ITERATE` (excluded from `integration/qwen4-m6-p0-candidate`).** Correctness was exact on every gate, but the v1 implementation regressed decode throughput on the `static2` 2 GiB (701-expert) profile because `87.5%` of layers missed and v1 waited for the optimistic command buffer before starting `pread`.
+
+- **Gate S1 (16-token bitwise canary, `promessi_sposi.txt` `512/16`, `ctx-alloc 2048`):**
+  - `REF_vs_DEC17: 16/16`, `OPT_vs_REF: 16/16`, `OPT_vs_DEC17: 16/16`
+  - Exercised layers: `640` total (`80` all-resident fast-path hits = `12.5%`, `560` miss path = `87.5%`).
+- **Gate S2a (`32`-token timing diagnostic, `STREAMING_EXPERT_TIMING_SUMMARY=1`):**
+  - `sync_total`: `3,883.9 → 3,475.7 ms` (`-10.5%`), `bind_total`: `6,797.9 → 5,472.5 ms` (`-19.5%`), `wall_sec`: `13.20 → 11.15 s` (`-15.5%`), `gen_tps`: `12.21 → 10.85 t/s` (`-11.1%`).
+- **Gate S2b (ABBA `512/64`, strict `pressure=1, swap=0`):**
+  - Control (disabled): `12.67`, `11.46 t/s` (mean `12.07 t/s`, prefill mean `69.45 t/s`).
+  - Optimistic v1: `12.46`, `10.35 t/s` (mean `11.41 t/s`, prefill mean `72.57 t/s`, **`-5.5%`** decode).
+- **Gate S2c (MTP × P0-C, `ctx 4096`, `128` tokens, `EXACT_MATCH` text parity across all 4 pairs):**
+  - `prose_it` greedy: `11.70 → 9.60 t/s` (`-17.9%`, `pressure=1, swap=0`).
+  - `code_c` greedy: `10.98 → 9.48 t/s` (`-13.7%`, `pressure=2`).
+  - `prose_it` sampled: `11.55 → 9.58 t/s` (`-17.1%`, `pressure=1, swap=0`).
+  - `code_c` sampled: `11.77 → 10.47 t/s` (`-11.0%`, `pressure=1, swap=0`).
+
+**Root cause & next discriminating experiments:** On 2 GiB cache, calling `ds4_gpu_wait_pending_command_buffers()` *before* launching `pread` destroys the resident-vs-I/O overlap that `qwen4_stream_mid_before_read()` already provides in the control path. Revisit only with: (1) larger cache (`4/8 GiB`) where `all-resident` layers dominate, or (2) v2 issuing `pread` into temporary buffers before waiting to install into slabs (plus isolating `qwen4_stream_missing_gate_up_ready` on decode `!mm`).

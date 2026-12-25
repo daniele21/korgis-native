@@ -135,9 +135,22 @@ def self_test():
     assert MTP_PROFILE["context"]["default"] == 4096
     assert MTP_PROFILE["mtp"]["enabled"] is True
 
-    # Ensure unchanged control source manifest still matches working tree.
-    manifest = engine.source_manifest(ROOT)
-    assert manifest["profile_id"] == control["id"]
+    # Validate candidate source manifest when present; otherwise verify static2 control.
+    candidate_manifest_path = ROOT / "profiles/qwen4/p0-candidate-source.json"
+    if candidate_manifest_path.is_file():
+        import hashlib, subprocess
+        cand = json.loads(candidate_manifest_path.read_text())
+        assert cand["profile_id"] == "qwen4-m6-32gb-static2-p0-candidate"
+        for rel, expected_sha in cand["files"].items():
+            actual_sha = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+            assert actual_sha == expected_sha, f"candidate hash drift on {rel}"
+        base_commit = cand["base_commit"]
+        for unchanged in ("profiles/qwen4/m6-32gb-static2.json", "profiles/qwen4/native-source.json"):
+            base_bytes = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{base_commit}:{unchanged}"])
+            assert (ROOT / unchanged).read_bytes() == base_bytes, f"control file modified: {unchanged}"
+    else:
+        manifest = engine.source_manifest(ROOT)
+        assert manifest["profile_id"] == control["id"]
     assert SOURCE_MANIFEST_PATH.is_file()
 
     # mtp_flags behavior
