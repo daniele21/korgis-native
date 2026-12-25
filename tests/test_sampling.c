@@ -597,9 +597,26 @@ static void check_neon_full_vocab_edge_cases(void) {
         buf[n - 1u] = -INFINITY;
         compare_full_vocab_scalar_and_neon(buf, scratch, n, 1.0f, 1.0f, 0.05f, "full-nonfinite");
 
-        /* Values strictly below DS4_NEG_INF (-1e30f). */
+        /* Values strictly below DS4_NEG_INF (-1e30f): ds4.c initializes
+         * max_logit = DS4_NEG_INF (matching sample_argmax), whereas
+         * reference_sample() uses -INFINITY, so assert exact scalar==NEON. */
         for (uint32_t i = 0; i < n; i++) buf[i] = -2.0e30f - (float)i * 1.0e28f;
-        compare_full_vocab_scalar_and_neon(buf, scratch, n, 1.0f, 1.0f, 0.05f, "full-below-sentinel");
+        for (uint64_t seed = 0; seed < 32; seed++) {
+            uint64_t scalar_rng = seed;
+            uint64_t neon_rng = seed;
+            CHECK(setenv("DS4_CPU_DISABLE_NEON_FULL_VOCAB", "1", 1) == 0,
+                  "full-below-sentinel disable NEON");
+            const int scalar = ds4_test_sample_logits(buf, n, 1.0f, 0,
+                                                      1.0f, 0.05f, &scalar_rng, scratch);
+            CHECK(unsetenv("DS4_CPU_DISABLE_NEON_FULL_VOCAB") == 0,
+                  "full-below-sentinel enable NEON");
+            const int neon = ds4_test_sample_logits(buf, n, 1.0f, 0,
+                                                    1.0f, 0.05f, &neon_rng, scratch);
+            CHECK(scalar == neon && scalar_rng == neon_rng,
+                  "full-below-sentinel n=%u seed=%llu scalar=%d neon=%d RNG %llu/%llu",
+                  n, (unsigned long long)seed, scalar, neon,
+                  (unsigned long long)scalar_rng, (unsigned long long)neon_rng);
+        }
 
         free(scratch);
         free(buf);
