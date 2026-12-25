@@ -530,9 +530,140 @@ static void check_neon_topk_edge_cases(void) {
     free(qwen_logits);
 }
 
+static void compare_full_vocab_scalar_and_neon(const float *logits, float *scratch,
+                                               uint32_t n, float temperature,
+                                               float top_p, float min_p,
+                                               const char *label) {
+    for (uint64_t seed = 0; seed < 32; seed++) {
+        uint64_t ref_rng = seed;
+        uint64_t scalar_rng = seed;
+        uint64_t neon_rng = seed;
+        const int ref = reference_sample(logits, n, temperature, 0,
+                                         top_p, min_p, &ref_rng);
+        CHECK(setenv("DS4_CPU_DISABLE_NEON_FULL_VOCAB", "1", 1) == 0,
+              "%s disable NEON full-vocab", label);
+        const int scalar = ds4_test_sample_logits(logits, n, temperature, 0,
+                                                  top_p, min_p, &scalar_rng, scratch);
+        CHECK(unsetenv("DS4_CPU_DISABLE_NEON_FULL_VOCAB") == 0,
+              "%s enable NEON full-vocab", label);
+        const int neon = ds4_test_sample_logits(logits, n, temperature, 0,
+                                                top_p, min_p, &neon_rng, scratch);
+        CHECK(ref == scalar && ref == neon,
+              "%s n=%u seed=%llu ref=%d scalar=%d neon=%d",
+              label, n, (unsigned long long)seed, ref, scalar, neon);
+        CHECK(ref_rng == scalar_rng && ref_rng == neon_rng,
+              "%s n=%u seed=%llu RNG ref=%llu scalar=%llu neon=%llu",
+              label, n, (unsigned long long)seed,
+              (unsigned long long)ref_rng,
+              (unsigned long long)scalar_rng,
+              (unsigned long long)neon_rng);
+    }
+}
+
+static void check_neon_full_vocab_edge_cases(void) {
+    const uint32_t vocabs[] = {3, 4, 5, 15, 16, 17, 257, 4096};
+    for (size_t vi = 0; vi < sizeof(vocabs) / sizeof(vocabs[0]); vi++) {
+        const uint32_t n = vocabs[vi];
+        float *buf = malloc((size_t)n * sizeof(*buf));
+        float *scratch = malloc((size_t)n * sizeof(*scratch));
+        CHECK(buf && scratch, "NEON full-vocab alloc %u", n);
+        if (!buf || !scratch) {
+            free(buf);
+            free(scratch);
+            return;
+        }
+        /* All-finite case (exercises sample_min_p_ids fast filter on n > 256). */
+        for (uint32_t i = 0; i < n; i++) buf[i] = -20.0f + (float)(i % 13u) * 0.5f;
+        buf[n / 2u] = 12.0f;
+        compare_full_vocab_scalar_and_neon(buf, scratch, n, 1.0f, 1.0f, 0.05f, "full-all-finite-sparse");
+
+        /* Overflow fallback (>256 surviving min-p candidates). */
+        if (n > 256u) {
+            for (uint32_t i = 0; i < n; i++) buf[i] = 1.0f + (float)(i % 3u) * 0.01f;
+            compare_full_vocab_scalar_and_neon(buf, scratch, n, 1.0f, 1.0f, 0.05f, "full-min-p-overflow");
+        }
+
+        /* Cross-lane ties at maximum. */
+        for (uint32_t i = 0; i < n; i++) buf[i] = -10.0f;
+        if (n >= 3u) buf[1] = 7.5f;
+        if (n >= 4u) buf[3] = 7.5f;
+        buf[n - 1u] = 7.5f;
+        compare_full_vocab_scalar_and_neon(buf, scratch, n, 1.0f, 1.0f, 0.05f, "full-cross-lane-tie");
+
+        /* NaN / +-Inf mixed in lanes and tail. */
+        fill_logits(buf, n, 0x13579bdf2468ace0ULL ^ (uint64_t)n);
+        if (n >= 3u) buf[0] = NAN;
+        if (n >= 4u) buf[2] = INFINITY;
+        buf[n - 1u] = -INFINITY;
+        compare_full_vocab_scalar_and_neon(buf, scratch, n, 1.0f, 1.0f, 0.05f, "full-nonfinite");
+
+        /* Values strictly below DS4_NEG_INF (-1e30f). */
+        for (uint32_t i = 0; i < n; i++) buf[i] = -2.0e30f - (float)i * 1.0e28f;
+        compare_full_vocab_scalar_and_neon(buf, scratch, n, 1.0f, 1.0f, 0.05f, "full-below-sentinel");
+
+        free(scratch);
+        free(buf);
+    }
+
+    /* Qwen4 server default microbenchmark (248320, top_k=0, top_p=1.0, min_p=0.05). */
+    const uint32_t qwen_n = 248320u;
+    float *qwen_logits = malloc((size_t)qwen_n * sizeof(*qwen_logits));
+    float *qwen_scratch = malloc((size_t)qwen_n * sizeof(*qwen_scratch));
+    CHECK(qwen_logits && qwen_scratch, "Qwen4 full-vocab bench alloc");
+    if (!qwen_logits || !qwen_scratch) {
+        free(qwen_logits);
+        free(qwen_scratch);
+        return;
+    }
+    /* Sparse realistic tail so min_p rejects most of the vocabulary. */
+    for (uint32_t i = 0; i < qwen_n; i++) {
+        qwen_logits[i] = -10.0f + (float)(i % 100u) * 0.05f;
+    }
+    for (uint32_t k = 0; k < 24u; k++) {
+        qwen_logits[1000u + k * 7919u] = 10.0f + (float)(k % 8u) * 0.2f;
+    }
+    compare_full_vocab_scalar_and_neon(qwen_logits, qwen_scratch, qwen_n,
+                                       1.0f, 1.0f, 0.05f, "qwen4-248k-full-min-p");
+
+    const int warmup = 10;
+    const int iters = 200;
+    uint64_t bench_checksum = 0;
+    for (int i = 0; i < warmup; i++) {
+        uint64_t rng = (uint64_t)i + 1u;
+        bench_checksum += (uint64_t)ds4_test_sample_logits(
+            qwen_logits, qwen_n, 1.0f, 0, 1.0f, 0.05f, &rng, qwen_scratch);
+    }
+    CHECK(setenv("DS4_CPU_DISABLE_NEON_FULL_VOCAB", "1", 1) == 0, "full bench scalar");
+    uint64_t scalar_rng = 0x1469ULL;
+    double t0 = now_sec();
+    for (int i = 0; i < iters; i++) {
+        bench_checksum += (uint64_t)ds4_test_sample_logits(
+            qwen_logits, qwen_n, 1.0f, 0, 1.0f, 0.05f, &scalar_rng, qwen_scratch);
+    }
+    const double scalar_us = (now_sec() - t0) * 1.0e6 / (double)iters;
+
+    CHECK(unsetenv("DS4_CPU_DISABLE_NEON_FULL_VOCAB") == 0, "full bench neon");
+    uint64_t neon_rng = 0x1469ULL;
+    t0 = now_sec();
+    for (int i = 0; i < iters; i++) {
+        bench_checksum += (uint64_t)ds4_test_sample_logits(
+            qwen_logits, qwen_n, 1.0f, 0, 1.0f, 0.05f, &neon_rng, qwen_scratch);
+    }
+    const double neon_us = (now_sec() - t0) * 1.0e6 / (double)iters;
+    CHECK(scalar_rng == neon_rng, "qwen4 full-vocab bench RNG mismatch");
+    printf("qwen4 top-k=0 min-p=0.05 (248320): scalar %.2f us/call, neon %.2f us/call, %.2fx, checksum=%llu\n",
+           scalar_us, neon_us,
+           neon_us > 0.0 ? scalar_us / neon_us : 0.0,
+           (unsigned long long)bench_checksum);
+
+    free(qwen_scratch);
+    free(qwen_logits);
+}
+
 int main(void) {
     check_speculative_distribution();
     check_neon_topk_edge_cases();
+    check_neon_full_vocab_edge_cases();
     const uint32_t semantic_n = 4096;
     float *logits = malloc((size_t)semantic_n * sizeof(*logits));
     float *scratch = malloc((size_t)semantic_n * sizeof(*scratch));
