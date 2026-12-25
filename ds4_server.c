@@ -11492,6 +11492,17 @@ static void kv_cache_discard_failed_disk_entry(server *s, server_slot *slot,
     pthread_mutex_unlock(&s->inference_mu);
 }
 
+static void kv_cache_handle_prefill_sync_error(server *s, server_slot *slot,
+                                               bool cancelled,
+                                               const char *disk_cache_path) {
+    /* A client disconnect/cancellation during prefill does not indicate a
+     * corrupt disk checkpoint. Preserve both the on-disk entry and the
+     * slot's live checkpoint state when the request was cancelled. */
+    if (!cancelled) {
+        kv_cache_discard_failed_disk_entry(s, slot, disk_cache_path);
+    }
+}
+
 static void kv_cache_maybe_store_continued(server *s, server_slot *slot) {
     if (!s || !slot) return;
     kv_disk_cache *kc = &s->kv;
@@ -13834,9 +13845,10 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
             ds4_session_set_display_progress(slot->session, NULL, NULL);
             kv_cache_slot_restore_suppressed(slot, suppressed_continued_last,
                                              cold_store_len);
-            kv_cache_discard_failed_disk_entry(s, slot, disk_cache_path);
+            const bool cancelled = job_cancelled(j);
+            kv_cache_handle_prefill_sync_error(s, slot, cancelled, disk_cache_path);
             free(disk_cache_path);
-            if (job_cancelled(j)) {
+            if (cancelled) {
                 request_live_state_clear(s, slot);
                 trace_event(s, trace_id, "cancelled during prefill");
                 return;
@@ -13868,9 +13880,10 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
         ds4_session_set_display_progress(slot->session, NULL, NULL);
         kv_cache_slot_restore_suppressed(slot, suppressed_continued_last,
                                          cold_store_len);
-        kv_cache_discard_failed_disk_entry(s, slot, disk_cache_path);
+        const bool cancelled = job_cancelled(j);
+        kv_cache_handle_prefill_sync_error(s, slot, cancelled, disk_cache_path);
         free(disk_cache_path);
-        if (job_cancelled(j)) {
+        if (cancelled) {
             request_live_state_clear(s, slot);
             trace_event(s, trace_id, "cancelled during prefill");
             return;
@@ -22421,6 +22434,44 @@ static void test_kv_cache_eviction_keeps_aligned_continued_frontiers(void) {
     rmdir(dir);
 }
 
+static void test_kv_cache_cancel_preserves_healthy_disk_entry(void) {
+    server s;
+    test_cancel_server_init(&s);
+    pthread_mutex_init(&s.kv_mu, NULL);
+    pthread_mutex_init(&s.inference_mu, NULL);
+
+    char tmp_path[] = "/tmp/ds4-kv-cancel-test-XXXXXX";
+    int fd = mkstemp(tmp_path);
+    TEST_ASSERT(fd >= 0);
+    if (fd >= 0) {
+        const char payload[] = "checkpoint";
+        TEST_ASSERT(write(fd, payload, sizeof(payload) - 1u) == (ssize_t)(sizeof(payload) - 1u));
+        close(fd);
+    }
+
+    const int toks[] = {1, 2, 3, 4};
+    server_slot slot = {0};
+    slot.session = ds4_session_new_test_checkpoint(toks, 4);
+    TEST_ASSERT(slot.session != NULL);
+    slot.continued_last_store_tokens = 128;
+
+    kv_cache_handle_prefill_sync_error(&s, &slot, true, tmp_path);
+    TEST_ASSERT(access(tmp_path, F_OK) == 0);
+    TEST_ASSERT(ds4_session_checkpoint_valid(slot.session));
+    TEST_ASSERT(slot.continued_last_store_tokens == 128);
+
+    kv_cache_handle_prefill_sync_error(&s, &slot, false, tmp_path);
+    TEST_ASSERT(access(tmp_path, F_OK) != 0);
+    TEST_ASSERT(!ds4_session_checkpoint_valid(slot.session));
+    TEST_ASSERT(slot.continued_last_store_tokens == 0);
+
+    unlink(tmp_path);
+    ds4_session_free_test_checkpoint(slot.session);
+    pthread_mutex_destroy(&s.inference_mu);
+    pthread_mutex_destroy(&s.kv_mu);
+    test_cancel_server_destroy(&s);
+}
+
 static void test_thinking_checkpoint_canonical_matches_future_prompt(void) {
     /* Simulate: user sends a single message, thinking mode on, no tools.
      * Model generates reasoning + content.  The next request will drop the
@@ -23229,6 +23280,7 @@ static void ds4_server_unit_tests_run(void) {
     test_cancel_detaches_assigned_job();
     test_cancel_running_job_keeps_worker_ownership();
     test_cancel_withdraws_only_pending_decode();
+    test_kv_cache_cancel_preserves_healthy_disk_entry();
     test_thinking_state_tracks_prompt_and_generated_tags();
     test_thinking_checkpoint_remember_gate();
     test_tool_marker_state_ignores_orphan_end();
