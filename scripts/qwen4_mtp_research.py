@@ -69,7 +69,7 @@ def _derive_request_metrics(entry):
         if valid_completion and isinstance(pread_bytes, (int, float)) and not isinstance(pread_bytes, bool)
         else None
     )
-    derived["io_wait_ms_per_token"] = (
+    derived["pread_wall_ms_per_token"] = (
         pread_ms / completion
         if valid_completion and isinstance(pread_ms, (int, float)) and not isinstance(pread_ms, bool)
         else None
@@ -102,6 +102,7 @@ def _derive_request_metrics(entry):
 
     mtp = entry.get("mtp") if isinstance(entry.get("mtp"), dict) else {}
     vc = mtp.get("verify_cycles")
+    pc = mtp.get("plain_cycles", 0)
     emitted = mtp.get("emitted_tokens")
     p1 = mtp.get("first_proposed")
     a1 = mtp.get("first_accepted")
@@ -110,11 +111,24 @@ def _derive_request_metrics(entry):
     red = mtp.get("draft_vocab_reduced")
     full = mtp.get("draft_vocab_full")
 
+    vc_ok = isinstance(vc, int) and not isinstance(vc, bool) and vc >= 0
+    pc_ok = isinstance(pc, int) and not isinstance(pc, bool) and pc >= 0
+    em_ok = isinstance(emitted, (int, float)) and not isinstance(emitted, bool)
+    total_cycles = (vc + pc) if (vc_ok and pc_ok) else None
+    derived["total_cycles"] = total_cycles
+    derived["tokens_per_cycle"] = (
+        emitted / total_cycles
+        if em_ok and total_cycles is not None and total_cycles > 0
+        else None
+    )
     derived["tokens_per_verify_cycle"] = (
-        emitted / vc
-        if isinstance(emitted, (int, float)) and not isinstance(emitted, bool)
-        and isinstance(vc, (int, float)) and not isinstance(vc, bool)
-        and vc > 0
+        (emitted - pc) / vc
+        if em_ok and vc_ok and pc_ok and vc > 0 and emitted >= pc
+        else None
+    )
+    derived["client_tokens_per_cycle"] = (
+        completion / total_cycles
+        if valid_completion and total_cycles is not None and total_cycles > 0
         else None
     )
     derived["first_accept_rate"] = (
@@ -145,8 +159,10 @@ def _derive_request_metrics(entry):
     return out
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_REQ_METRICS_RE = re.compile(r"^(?:\d{4}\s+\d{2}:\d{2}:\d{2}\s+)?kn-req-metrics\s+(.*)$")
 _NATIVE_TEARDOWN_RE = re.compile(
-    r"^ds4:\s+(?P<model>\S+)\s+mtp:\s+(?P<cycles>\d+)\s+verify cycles,\s+"
+    r"^(?:\d{4}\s+\d{2}:\d{2}:\d{2}\s+)?ds4:\s+(?P<model>\S+)\s+mtp:\s+(?P<cycles>\d+)\s+verify cycles,\s+"
     r"(?P<accepted>\d+)\s+first drafts accepted\s*\((?P<pct>\d+(?:\.\d+)?)%\)\s*$",
     re.IGNORECASE,
 )
@@ -162,11 +178,12 @@ def parse_mtp_telemetry(raw_log):
     accepted = None
 
     for raw_line in raw_log.splitlines():
-        line = raw_line.strip()
+        line = _ANSI_RE.sub("", raw_line).strip()
         if not line:
             continue
-        if line.startswith("kn-req-metrics "):
-            payload = line[len("kn-req-metrics "):].strip()
+        m_req = _REQ_METRICS_RE.match(line)
+        if m_req:
+            payload = m_req.group(1).strip()
             try:
                 parsed = json.loads(payload)
             except (json.JSONDecodeError, ValueError):
@@ -436,7 +453,9 @@ def self_test():
             "draft_vocab_full": 10,
             "draft_ms": 400.0,
             "verify_ms": 2600.0,
-            "restore_ms": 10.0,
+            "snapshot_save_ms": 4.0,
+            "rollback_ms": 3.0,
+            "replay_ms": 12.0,
             "extra_graph_bytes": 70778880,
         },
         "moe_prefill": {"layer_visits": 40, "pread_bytes": 1000, "pread_ms": 10.0},
@@ -461,15 +480,42 @@ def self_test():
     assert len(parsed_req["request_metrics"]) == 1
     rm = parsed_req["request_metrics"][0]
     assert abs(rm["read_amplification_bytes_per_token"] - (6794772480 / 64)) < 1e-6
-    assert abs(rm["io_wait_ms_per_token"] - 25.0) < 1e-9
+    assert abs(rm["pread_wall_ms_per_token"] - 25.0) < 1e-9
     assert abs(rm["unique_experts_per_layer"] - 12.0) < 1e-9
     assert abs(rm["selection_hit_rate"] - (16640 / 20480)) < 1e-9
     assert rm["true_resident_hits"] == 11520
     assert abs(rm["true_resident_hit_rate"] - (11520 / (11520 + 3840))) < 1e-9
+    assert rm["total_cycles"] == 32
+    assert abs(rm["tokens_per_cycle"] - (60 / 32)) < 1e-9
     assert abs(rm["tokens_per_verify_cycle"] - (60 / 32)) < 1e-9
+    assert abs(rm["client_tokens_per_cycle"] - (64 / 32)) < 1e-9
     assert abs(rm["first_accept_rate"] - 0.75) < 1e-9
     assert abs(rm["second_accept_rate"] - 0.5) < 1e-9
     assert abs(rm["reduced_vocab_fraction"] - 0.75) < 1e-9
+    assert rm["mtp"]["snapshot_save_ms"] == 4.0
+    assert rm["mtp"]["rollback_ms"] == 3.0
+    assert rm["mtp"]["replay_ms"] == 12.0
+
+    # Timestamped server_log() format and ANSI escape codes
+    ts_line = "1226 11:19:30 kn-req-metrics " + json.dumps(req_obj) + "\n"
+    parsed_ts = parse_mtp_telemetry(ts_line)
+    assert len(parsed_ts["request_metrics"]) == 1 and parsed_ts["malformed_lines"] == []
+    ansi_line = "\x1b[90m1226 11:19:30 \x1b[0mkn-req-metrics " + json.dumps(req_obj) + "\n"
+    parsed_ansi = parse_mtp_telemetry(ansi_line)
+    assert len(parsed_ansi["request_metrics"]) == 1 and parsed_ansi["malformed_lines"] == []
+
+    # Mixed plain + verify cycle denominator separation
+    mixed_obj = {
+        "req_id": "chatcmpl-mixed",
+        "completion_tokens": 3,
+        "mtp": {"verify_cycles": 1, "plain_cycles": 1, "emitted_tokens": 3},
+    }
+    parsed_mixed = parse_mtp_telemetry("1226 11:19:31 kn-req-metrics " + json.dumps(mixed_obj) + "\n")
+    mm = parsed_mixed["request_metrics"][0]
+    assert mm["total_cycles"] == 2
+    assert abs(mm["tokens_per_cycle"] - 1.5) < 1e-9
+    assert abs(mm["tokens_per_verify_cycle"] - 2.0) < 1e-9
+    assert abs(mm["client_tokens_per_cycle"] - 1.5) < 1e-9
 
     # Malformed kn-req-metrics JSON line
     parsed_bad_json = parse_mtp_telemetry("kn-req-metrics {bad json\n")
