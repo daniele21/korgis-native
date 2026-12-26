@@ -121,3 +121,18 @@ JSON +11.2% vs Hybrid4 is not supported by the cost mechanism and coding
 contradicts it. Do not pursue cost-ranked layer selection further. Next:
 reduce the fixed per-layer streamed overhead (drain/readback/encode) so
 that every streamed layer gets cheaper, then revisit the memory/speed curve.
+
+## Repeat run (2026-12-27, `403f12b`, same code, same non-quiet host)
+
+`complete_review_required`, 12/12 requests in 200.5 s, pressure 1, identical
+text. Calibration selected **L0, L13, L14, L18** (first run: L0, L13, L18,
+L39); top eight costs 1.67–1.33 ms, so the ranking is not stable.
+
+| Case | Hybrid4 | Smart4 | Hybrid8 | Smart4 vs 4 (R1 / R2) |
+|---|---:|---:|---:|---|
+| code 256 | 18.24 | 17.91 | 21.56 | +7.3% / −10.6% |
+| JSON 128 | 19.41 | 17.56 | 20.66 | −3.9% / −15.3% |
+
+The first run's JSON gain did not reproduce. Across both runs Hybrid8 is
+best and Smart4 is not better than Hybrid4. Decision confirmed: stop
+cost-ranked selection; reduce the fixed per-layer streamed overhead next.
