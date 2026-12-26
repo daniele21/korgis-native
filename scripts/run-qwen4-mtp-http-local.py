@@ -428,6 +428,31 @@ def effective_decode_tps(req):
     return None
 
 
+_REQUIRED_MTP_INT_KEYS = (
+    "verify_cycles",
+    "plain_cycles",
+    "first_proposed",
+    "first_accepted",
+    "emitted_tokens",
+)
+_REQUIRED_MOE_INT_KEYS = (
+    "layer_visits",
+    "unique_experts",
+    "hits",
+    "extra_batch_hits",
+    "misses",
+    "pread_bytes",
+)
+
+
+def _is_nonneg_int(val):
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _is_nonneg_number(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0
+
+
 def extract_validated_req_metrics(
     final_log,
     response_id,
@@ -452,18 +477,24 @@ def extract_validated_req_metrics(
         moe_d = rm.get("moe_decode")
         if not isinstance(mtp_d, dict) or not isinstance(moe_d, dict):
             raise RuntimeError("kn-req-metrics missing required mtp or moe_decode section")
-        if "first_accepted" in mtp_d and "first_proposed" in mtp_d:
-            if mtp_d["first_accepted"] > mtp_d["first_proposed"]:
-                raise RuntimeError("telemetry invariant violated: first_accepted > first_proposed")
+        for key in _REQUIRED_MTP_INT_KEYS:
+            if not _is_nonneg_int(mtp_d.get(key)):
+                raise RuntimeError(f"kn-req-metrics missing or invalid mtp.{key}")
+        for key in _REQUIRED_MOE_INT_KEYS:
+            if not _is_nonneg_int(moe_d.get(key)):
+                raise RuntimeError(f"kn-req-metrics missing or invalid moe_decode.{key}")
+        if not _is_nonneg_number(moe_d.get("pread_ms")):
+            raise RuntimeError("kn-req-metrics missing or invalid moe_decode.pread_ms")
+        if mtp_d["first_accepted"] > mtp_d["first_proposed"]:
+            raise RuntimeError("telemetry invariant violated: first_accepted > first_proposed")
         if "second_accepted" in mtp_d and "second_proposed" in mtp_d:
             if mtp_d["second_accepted"] > mtp_d["second_proposed"]:
                 raise RuntimeError("telemetry invariant violated: second_accepted > second_proposed")
-        if "verify_cycles" in mtp_d and "depth2_cycles" in mtp_d and "depth3_cycles" in mtp_d:
+        if "depth2_cycles" in mtp_d and "depth3_cycles" in mtp_d:
             if mtp_d["verify_cycles"] != mtp_d["depth2_cycles"] + mtp_d["depth3_cycles"]:
                 raise RuntimeError("telemetry invariant violated: verify_cycles != depth2_cycles + depth3_cycles")
-        if "extra_batch_hits" in moe_d and "hits" in moe_d:
-            if moe_d["extra_batch_hits"] > moe_d["hits"]:
-                raise RuntimeError("telemetry invariant violated: extra_batch_hits > hits")
+        if moe_d["extra_batch_hits"] > moe_d["hits"]:
+            raise RuntimeError("telemetry invariant violated: extra_batch_hits > hits")
         rm_comp = rm.get("completion_tokens")
         rm_reas = rm.get("reasoning_tokens", 0)
         if isinstance(rm_comp, int) and isinstance(rm_reas, int) and rm_reas > rm_comp:
@@ -534,8 +565,22 @@ def validate_workload_answer(wname, content):
     if wname == "reasoning-math":
         if not content.strip():
             return {"checked": True, "pass": False, "reason": "empty visible answer"}
-        if re.search(r"\b675\b", content) is None:
-            return {"checked": True, "pass": False, "reason": "expected 675 minutes in visible answer"}
+        final_lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
+        tail_segment = final_lines[-1] if final_lines else content.strip()
+        tail_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", tail_segment) if s.strip()]
+        conclusion = tail_sentences[-1] if tail_sentences else tail_segment
+        minute_matches = re.findall(r"\b(\d+(?:[.,]\d+)?)\s*minut", conclusion, re.IGNORECASE)
+        if minute_matches:
+            extracted = minute_matches[-1]
+        else:
+            all_nums = re.findall(r"\b(\d+(?:[.,]\d+)?)\b", conclusion)
+            extracted = all_nums[-1] if all_nums else None
+        if extracted != "675":
+            return {
+                "checked": True,
+                "pass": False,
+                "reason": f"expected final answer 675 minutes, extracted {extracted!r}",
+            }
         return {"checked": True, "pass": True, "reason": None}
     return {"checked": False, "pass": None, "reason": None}
 
@@ -576,12 +621,39 @@ def evaluate_pair_parity(ctrl_r, cand_r):
     }
 
 
+def evaluate_calibration_spread(tps_values, *, ok_max=1.10, confirm_max=1.20):
+    """Evaluate A/A calibration stability (max/min) and return proceed/confirm_third/suspend."""
+    vals = [float(v) for v in tps_values if _is_number(v) and v > 0]
+    if len(vals) < 2:
+        return {
+            "decision": "insufficient",
+            "spread_ratio": None,
+            "baseline_tps": max(vals) if vals else None,
+            "median_tps": statistics.median(vals) if vals else None,
+        }
+    spread = max(vals) / min(vals)
+    if spread <= ok_max:
+        decision = "proceed"
+    elif len(vals) == 2 and spread <= confirm_max:
+        decision = "confirm_third"
+    elif spread <= confirm_max:
+        decision = "proceed"
+    else:
+        decision = "suspend"
+    return {
+        "decision": decision,
+        "spread_ratio": spread,
+        "baseline_tps": max(vals),
+        "median_tps": statistics.median(vals),
+    }
+
+
 def _is_slow(req, slow_regime_tps, slow_regime_min_tokens):
     comp = req.get("completion_tokens")
     if not isinstance(comp, int) or comp < slow_regime_min_tokens:
         return False
     tps = effective_decode_tps(req)
-    return tps is not None and slow_regime_tps is not None and tps < slow_regime_tps
+    return tps is not None and slow_regime_tps is not None and tps <= slow_regime_tps
 
 
 def _compute_baseline_tps(pair_results, control_arm, slow_regime_min_tokens, baseline_tps_by_workload=None):
@@ -1043,23 +1115,35 @@ def main():
                             res = guarded_request(args.port, cal_spec, cal_check)
                             tps = effective_decode_tps(res)
                             cal_runs.append({"run": idx, "completion_tokens": res["completion_tokens"], "decode_tps": tps})
+                        cal_tps = [x["decode_tps"] for x in cal_runs if x["decode_tps"] is not None]
+                        cal_eval = evaluate_calibration_spread(cal_tps)
+                        if cal_eval["decision"] == "confirm_third":
+                            res = guarded_request(args.port, cal_spec, cal_check)
+                            tps = effective_decode_tps(res)
+                            cal_runs.append({"run": 2, "completion_tokens": res["completion_tokens"], "decode_tps": tps})
+                            cal_tps = [x["decode_tps"] for x in cal_runs if x["decode_tps"] is not None]
+                            cal_eval = evaluate_calibration_spread(cal_tps)
                 finally:
                     if cal_proc is not None and cal_proc.poll() is None:
                         base.stop(cal_proc)
                 port_free(args.port)
-                cal_tps = [x["decode_tps"] for x in cal_runs if x["decode_tps"] is not None]
-                cal_med = statistics.median(cal_tps) if cal_tps else None
-                cal_spread = (max(cal_tps) / min(cal_tps)) if len(cal_tps) >= 2 and min(cal_tps) > 0 else None
-                if cal_med is not None:
-                    baseline_tps_by_workload = {cal_spec["name"]: cal_med}
+                if cal_eval["baseline_tps"] is not None:
+                    baseline_tps_by_workload = {cal_spec["name"]: cal_eval["baseline_tps"]}
                 report["calibration"] = {
                     "arm": control_arm,
                     "workload": cal_spec["name"],
                     "runs": cal_runs,
-                    "calibration_baseline_tps": cal_med,
-                    "aa_spread_ratio": cal_spread,
+                    "calibration_baseline_tps": cal_eval["baseline_tps"],
+                    "calibration_median_tps": cal_eval["median_tps"],
+                    "aa_spread_ratio": cal_eval["spread_ratio"],
+                    "decision": cal_eval["decision"],
                 }
                 save()
+                if cal_eval["decision"] == "suspend":
+                    report["status"] = "suspended_unstable_calibration_diagnostic_required"
+                    report["stage"] = "done"
+                    save()
+                    return
 
             suspended_mid_campaign = False
             for pair_info in schedule:
@@ -1601,28 +1685,29 @@ def self_test():
     assert t_par["task_valid"] is False
     assert t_par["exact_output_parity"] is False
 
-    # 14. Strict telemetry invariants reject incomplete/inconsistent records
+    # 14. Strict telemetry invariants reject incomplete/empty/inconsistent records
     for bad_obj, exp_comp, exp_reas in (
         ({"req_id": "c"}, None, None),
+        ({"req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0, "mtp": {}, "moe_decode": {}}, 10, 0),
         ({
             "req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0,
-            "mtp": {"verify_cycles": 2, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 3},
-            "moe_decode": {"hits": 10, "extra_batch_hits": 2},
+            "mtp": {"verify_cycles": 2, "plain_cycles": 0, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 3, "emitted_tokens": 4},
+            "moe_decode": {"layer_visits": 10, "unique_experts": 10, "hits": 10, "extra_batch_hits": 2, "misses": 0, "pread_bytes": 0, "pread_ms": 0.0},
         }, 10, 0),
         ({
             "req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0,
-            "mtp": {"verify_cycles": 3, "depth2_cycles": 1, "depth3_cycles": 1, "first_proposed": 3, "first_accepted": 1},
-            "moe_decode": {"hits": 10, "extra_batch_hits": 2},
+            "mtp": {"verify_cycles": 3, "plain_cycles": 0, "depth2_cycles": 1, "depth3_cycles": 1, "first_proposed": 3, "first_accepted": 1, "emitted_tokens": 4},
+            "moe_decode": {"layer_visits": 10, "unique_experts": 10, "hits": 10, "extra_batch_hits": 2, "misses": 0, "pread_bytes": 0, "pread_ms": 0.0},
         }, 10, 0),
         ({
             "req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0,
-            "mtp": {"verify_cycles": 2, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 1},
-            "moe_decode": {"hits": 10, "extra_batch_hits": 12},
+            "mtp": {"verify_cycles": 2, "plain_cycles": 0, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 1, "emitted_tokens": 3},
+            "moe_decode": {"layer_visits": 10, "unique_experts": 10, "hits": 10, "extra_batch_hits": 12, "misses": 0, "pread_bytes": 0, "pread_ms": 0.0},
         }, 10, 0),
         ({
             "req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0,
-            "mtp": {"verify_cycles": 2, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 1},
-            "moe_decode": {"hits": 10, "extra_batch_hits": 2},
+            "mtp": {"verify_cycles": 2, "plain_cycles": 0, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 1, "emitted_tokens": 3},
+            "moe_decode": {"layer_visits": 10, "unique_experts": 10, "hits": 10, "extra_batch_hits": 2, "misses": 0, "pread_bytes": 0, "pread_ms": 0.0},
         }, 11, 0),
     ):
         try:
@@ -1637,6 +1722,18 @@ def self_test():
             pass
         else:
             raise AssertionError(f"bad telemetry invariant accepted: {bad_obj}")
+
+    # 15. Calibration A/A spread gate & exact <= boundary
+    assert evaluate_calibration_spread([20.0, 19.5])["decision"] == "proceed"
+    assert evaluate_calibration_spread([20.0, 17.5])["decision"] == "confirm_third"
+    assert evaluate_calibration_spread([20.0, 17.5, 19.0])["decision"] == "proceed"
+    assert evaluate_calibration_spread([12.0, 20.0])["decision"] == "suspend"
+    assert evaluate_calibration_spread([20.0, 17.5, 12.0])["decision"] == "suspend"
+    assert _is_slow(make_req(12.0, 10.0, 0.5, "a", 128, 100.0), 12.0, 32) is True
+
+    # 16. Strict reasoning-math final-answer check rejects excluded 675
+    assert validate_workload_answer("reasoning-math", "Ho escluso 675 minuti. Risultato finale 720 minuti.")["pass"] is False
+    assert validate_workload_answer("reasoning-math", "Passaggi intermedi.\nRisposta finale: 675 minuti")["pass"] is True
 
     # Port-free check
     with socket.socket() as sock:
