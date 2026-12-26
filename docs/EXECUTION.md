@@ -257,6 +257,20 @@ within the `±5%` band on MTP-on with `-0.84 GiB` RAM advantage and no regressio
 proceed to hybrid partial-layer residency (`--ssd-streaming-full-layers N` support on
 Qwen4 Metal, currently rejected by `ds4.c`) and slow-regime attribution.
 
+**KN-17/19/22 hybrid direct screen (exploratory, 2026-12-26, `62fa0cc`, branch `experiment/qwen4-hybrid-direct`):**
+Opt-in `--ssd-streaming-full-layers N` on Qwen4 Metal SSD now runs routed experts of trunk
+layers `[0,N)` in place on resident kernels, admitted additively over the unchanged static2
+cache (701 slots). Strict `screen --rounds 2` `12/12` (`48` requests, `pressure=[1]`, swap `+0`):
+text hashes identical to `static2` for every workload/mode/round. MTP-on medians
+(chat/code/prose/JSON): `static2` `14.24/15.90/13.72/16.37`, `hybrid4` (+1.69 GiB)
+`17.60/20.56/16.06/19.06`, `hybrid8` (+3.38 GiB) `18.22/22.02/15.75/17.68 tok/s`.
+Twelve runner instability warnings (two rounds only); coding-on direction holds in every round.
+CLI smoke: direct bytes become wired (system wired +1.57/+3.2 GiB at N=4/8), so admission
+counts them as fixed. New `DS4_KN_LAYER_COST` map: static2 MTP-on spends `44.6 ms` per verify
+cycle of CPU work with the GPU idle; costliest layers L14, L18, L13, L39, L22, L12, L0.
+Not qualification. Next: four-round confirmation incl. `hybrid12`, then miss-aware layer
+selection on held-out calibration prompts. [Details](research/QWEN4-HYBRID-DIRECT.md).
+
 **Prior exploratory cross-runtime findings (2026-12-26, `3956785`, NOT qualification):**
 With `warning_override_exploratory` (level 2 allowed, level 4 still aborts),
 `probe` completed `8/8` (`native_on 41.53`, `dwarfstar_on 39.97`, `llama_on 31.96`,
