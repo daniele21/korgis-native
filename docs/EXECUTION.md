@@ -213,11 +213,29 @@ static2 defaults or the frozen DwarfStar baseline. Test whether resident experts
 reduce the measured gap vs llama.cpp on matched greedy HTTP workloads, with
 and without verified MTP. Compare current upstream separately. Exit requires
 identified binaries, no hidden fallback, memory admission, paired evidence
-and separate review of truncation and output differences. Physical runs pending.
+and separate review of truncation and output differences. The matched streaming comparison is pending.
 
 [Local runbook](research/QWEN4-M6-CROSS-RUNTIME.md) and runner `6f672cc`.
 The eight offline tests at `29c8081` passed, including 64 simulated SSE
 requests with the optional static2 control, interruption on pressure 2,
 binary drift and MTP activation checks. Existing HTTP, MTP parser and engine
-profile self-tests passed. Next run the strict probe on the M6 before the
-mirrored screen. No Metal build, hardware results or promotion claimed.
+profile self-tests passed. The operator subsequently built all three binaries on the M6 at
+`3956785`. Strict resident attempts stopped at pressure 2. Two exploratory
+screens with warning overrides reached critical pressure 4. Do not count
+those as qualification or repeat forced resident loads.
+
+### P0.1 · Matched upstream streaming control
+
+Compare `dwarfstar_static2` and `static2` on this branch before changing
+expert placement. Use the runbook above. Same GGUF, chunk 128, 2 GiB
+staging plus cache budget, 701 effective slots and four requested pread
+threads. Record upstream vision and native worker differences separately.
+Use both MTP states. Evaluate the paired decode time saved per token,
+complete-response latency, stability and pressure. Stop at pressure 2 or
+higher or swap growth over 64 MiB. No override or resident profiles in P0.1.
+
+Ten offline tests passed including the 32-request streaming screen and the
+80-request full matrix with synthetic subprocess servers. HTTP, MTP and
+profile self-tests passed. Physical P0.1 remains open. Review repeated
+static2 timing at matched workload and logical bytes before sizing a hybrid.
+Qwen4 currently rejects positive full-layer counts in SSD streaming mode.
