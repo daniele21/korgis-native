@@ -206,7 +206,7 @@ Consolidation review checks (Linux, model-free): ten native source manifest hash
 
 ## Cross-runtime HTTP benchmark on M6 (2026-12-26)
 
-KN-06/07/21/22 exploratory lane · ACTIVE · owner: benchmark coordinator on
+KN-06/07/21/22 exploratory lane · REVIEW · owner: benchmark coordinator on
 `experiment/qwen4-m6-cross-runtime`, base `f4c39fd4d3078f526fdddeecca50b3d494cad833`.
 Scope: standalone local runner, fixtures and runbook. No change to inference,
 static2 defaults or the frozen DwarfStar baseline. Test whether resident experts
@@ -214,3 +214,10 @@ reduce the measured gap vs llama.cpp on matched greedy HTTP workloads, with
 and without verified MTP. Compare current upstream separately. Exit requires
 identified binaries, no hidden fallback, memory admission, paired evidence
 and separate review of truncation and output differences. Physical runs pending.
+
+[Local runbook](research/QWEN4-M6-CROSS-RUNTIME.md) and runner `6f672cc`.
+The eight offline tests at `29c8081` passed, including 64 simulated SSE
+requests with the optional static2 control, interruption on pressure 2,
+binary drift and MTP activation checks. Existing HTTP, MTP parser and engine
+profile self-tests passed. Next run the strict probe on the M6 before the
+mirrored screen. No Metal build, hardware results or promotion claimed.
