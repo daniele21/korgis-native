@@ -1,9 +1,13 @@
 # Qwen4 on M6: upstream optimization and qualification plan
 
-**Date:** 2026-12-25
-**State:** approved research direction / implementation not started
+**Updated 2026-12-26**
+
+**State** · NEON, opt-in MTP tooling and selected server changes integrated. Strict HTTP qualification pending.
+
 **Target:** Mac mini Mac18,5, Apple M6, 12 GPU cores, 32 GiB unified memory; single-session, local-only text inference
 **Related tasks:** KN-06/07/08 (correctness, telemetry, baseline), KN-14/17/18 (memory and scheduling), KN-19 (Metal operators), KN-21 (MTP), KN-22 (combined evidence), KN-26 (managed API). Formal dependency and release gates remain in [EXECUTION.md](../EXECUTION.md).
+
+**[Start with the ranked decisions](#6-m6-priorities-after-integration)** for the latest evidence, experimental order and cross-runtime comparison. Static2 remains the control with MTP off.
 
 ## 1. Objective and decision metric
 
@@ -24,6 +28,8 @@ The primary deliverable is a qualified versioned static candidate, with evidence
 Publish Pareto comparisons (TTFT, decode, end-to-end, peak footprint and quality) rather than add percentages from unrelated experiments. An equivalent result that reduces memory/I/O or eliminates a correctness bug can be worthwhile even without a speedup.
 
 ## 2. Starting point: measured facts versus unknowns
+
+Historical baseline as of 2026-12-25. For the integrated build, follow section 6.
 
 The [status](../STATUS.md), [P0 physical results](2026-12-11-p0-physical-results.md), [same-weight consolidation](2026-12-11-same-weight-consolidation.md) and [persistent-engine study](QWEN4-PERSISTENT-ENGINE.md) are the reference, not new measurements in this document.
 
@@ -61,6 +67,8 @@ Reviewed repository: [antirez/ds4](https://github.com/antirez/ds4). The recent m
 The #1422 author's **464 → 826 prefill, 30.6 → 55.4 decode** on a 124,229-token prompt is a single tuned multi-change comparison with a 30 GiB GPU memory limit. It does not isolate the NEON patch, the remaining changes are not published as that PR, and the 30 GiB limit is not safe evidence for this host. Do not copy it or combine reported percentages. CUDA-only, ROCm-only, distributed, unrelated Mistral and V4.1-specific changes remain outside scope unless a separately evidenced common primitive is applicable.
 
 ## 4. Campaigns, hypotheses and implementation plans
+
+These are the original experiment specifications. Check section 6 and the execution board before implementing any item.
 
 ### P0-0: recover strict baseline and host attribution (KN-07/08/17)
 
@@ -177,23 +185,97 @@ An MCB run-group remains bound to its manifest and binary SHA. If rebuild change
 - Status classifications: **PASS (bounded)**, **ITERATE**, **REJECT**, **BLOCKED**. Record scope, caveats, all results, and what next measurement could alter decision. Individually qualify, then test combined finalist versus static2 and frozen DS4 under matched safety/quality conditions. Benefits are not additive.
 - Integrate research/code with a disabled/explicit experimental opt-in and pinned manifests as appropriate. Promote a runtime profile, MTP default or release only after formal gate review and owner approval.
 
-## 6. Execution order, dependencies, and deliverables
+## 6. M6 priorities after integration
 
-| Step | Lane | Current state | Deliverable/dependency |
-|---|---|---|---|
-| 0 | Main consolidation | Integration review | Keep frozen and historical refs, integrate latest materialized candidate and brand, link this plan; source/profile byte identity unchanged |
-| 1 | P0-0 host attribution | READY read-only; physical pending exclusive slot | Report attribution, strict canary and baseline envelope; required for all physical P0 |
-| 2 | P0-A NEON | READY offline | Minimal port, opt-in and exact tests; physical after step 1 |
-| 3 | P0-B MTP | READY design/source audit | Research profile, parity/metrics and memory test; physical after step 1, no default activation |
-| 4 | P0-C I/O overlap | READY source audit, implementation gated on measured wait | C1 then C2 if justified; no parallel writes with P0-D in shared Metal code |
-| 5 | P0-D M6 dispatch | READY read-only audit, implementation gated on evidence | Matrix of effective paths and isolated operator candidate |
-| 6 | P1-E/P1-F | DEFERRED for native integration; standalone audits may proceed | Separate protocol/tokenizer PRs where justified; avoid confounding speed campaigns |
-| 7 | KN-22 combined / KN-26 | BLOCKED | Safe individual winners, balanced combined A/B, quality/managed parity; explicit review |
-| 8 | Release / vision / other models | DEFERRED | Separate approved scope, correctness, memory/quality evidence |
+**Decision date 2026-12-26.** Reviewed [main at 1e6fe9b](https://github.com/daniele21/korgis-native/tree/1e6fe9ba6a155563b3e00cd249e0dfd5d7462dad), [ten commits since consolidation](https://github.com/daniele21/korgis-native/compare/f2be9f87e742e913d5031e570e2364b5b9714836...1e6fe9ba6a155563b3e00cd249e0dfd5d7462dad). Sections 2–4 retain the original intake and hypotheses. This section supersedes their execution order. Evidence comes from the [integration checkpoint](../STATUS.md), [physical studies](EVIDENCE-REGISTER.md) and source inspection. No new M6 measurements here.
 
-Priority decision: start NEON offline and MTP design while investigating host memory. Prefer P0-C before broad Metal tuning if measured critical waits justify it; otherwise P0-D only for actual inactive/hot paths. Do not run physical tests simultaneously, modify shared ds4.c/Metal concurrently without coordination, or build/benchmark while the current MCB campaign is active.
+**First decision:** can the current binary finish a correct local request faster with its embedded predictor, while staying inside the same strict Mac memory envelope? Start with one active session and the existing Qwen4 weights. Evaluate long generation and short interactive use separately. For recurring prompts, measure latency across a sequence of turns. Usage frequency by workload is unknown, so keep results separate until there is a representative mix.
 
-Each campaign PR names a KN association, exact base, relevant upstream refs, bounded hypothesis, modified files, fallback/revert path, test plan and evidence; then reviewed aggregates link from [EVIDENCE-REGISTER.md](EVIDENCE-REGISTER.md). Keep the source manifest/profile identity explicit for every build. Preserve the frozen imported reference and old branches; no runtime re-patching of accepted source. Status updates go into [STATUS.md](../STATUS.md) and the [execution board](../EXECUTION.md).
+### 6.1 Ranked decisions
+
+Order reflects observed whole-engine benefit, frequency of the affected operation, confidence, engineering cost and risk to correctness or memory. Rank 0 is a prerequisite. P1 experiments compete for the next physical slot according to the measured bottleneck. Offline preparation can proceed independently.
+
+| Rank | Decision and tasks | Evidence on this M6 | Remaining cost / confidence | Trigger for the next investment |
+|---|---|---|---|---|
+| 0 · P0 | Establish a strict control and valid telemetry · KN-06/07/08/17 | Pressure 2 stopped a strict canary with zero swap growth. The override matched 16/16 hashes. | Small tooling change, high confidence in need | Admit the exact build, verify output and identify completed MTP work before timing. Stop on unsafe host state. |
+| 1 · P0 | Qualify MTP over HTTP · KN-06/21/22 | Strongest positive signal. CLI decode +19.0% to +52.8% with matching outputs on tested cases. HTTP benefit unknown. | Medium, moderate confidence | Measure off/on first. Keep workload-specific opt-in if only long responses benefit. |
+| 2 · P0 | Explain slow decode and memory peaks · KN-07/14/17/19 | Historical matched configuration fell from 19.81 to 12.00 tok/s. Lower worker caps failed to restore speed. | Small diagnostic, uncertain remedy | Collect alongside rank 1. Escalate ahead of tuning when instability or refusal prevents comparison. |
+| 3 · P1 | Reuse more of repeated prompts · KN-06/14/26 | Live continuation already reused 496/521 tokens. Alternating independent requests reused zero. | Small screen, medium implementation | Prioritize for agents only if an actually shared prefix is being recomputed and dominates TTFT. |
+| 4 · P1 | Hide the cost of missing experts · KN-14/18/19 | Optimistic v1 lost 5.5% in strict ABBA. Every MTP comparison went in the wrong direction. | High, conditional | Proceed only with a measured exposed wait on the winning rank 1 configuration. |
+| 5 · P1 | Tune prompt chunk or cache admission · KN-16/17/18 | Cold-grow saved 0.72% summed HTTP time but added 23.85% to first TTFT. Larger caches cut read volume without speeding decode. | Low offline, low confidence in speed gain | Choose one experiment based on peak allocation, prefill time or costly repeat misses. |
+| 6 · P2 | Broader kernel work, mapped experts, CPU expert compute, paged serving · KN-14/19/22/26 | Dispatch change +0.81%, MoE Down +0.54% static median. No evidence yet of a multi-session capacity bottleneck. | High, low confidence for this workload | Reopen with a real shape, wait or concurrency problem and an isolated parity test. |
+
+**Why MTP first.** If the fraction of total request time spent in decode is `f` and decode throughput improves by `g`, the idealized time saving is `f × g / (1 + g)` at fixed output length and unchanged other costs. Applying the two CLI endpoints gives the following sensitivity analysis. These are illustrative scenarios, neither measured HTTP gains nor confidence bounds.
+
+| Assumed decode share | At +19% throughput | At +52.8% throughput |
+|---|---:|---:|
+| 25% | 4.0% time saved | 8.6% |
+| 50% | 8.0% | 17.3% |
+| 80% | 12.8% | 27.6% |
+
+Measure the actual share on the off arm and subtract any extra startup, prefill or verification overhead not already timed in decode. If first-token latency dominates, rank 3 or the prefill arm of rank 5 moves ahead of more predictor work.
+
+### 6.2 What main already does and what to measure next
+
+**Rank 0 · Make the comparison observable.** The [candidate manifest](../../profiles/qwen4/p0-candidate-source.json) includes `ds4_kvstore.c` and the sampler fixture beyond the ten files checked by [the engine manifest](../../profiles/qwen4/native-source.json). Check both, including the control profile against `f2be9f8`, before a clean Mac build. Keep the binary, host and effective flags attached to both arms.
+
+- [The MTP helper](../../scripts/qwen4_mtp_research.py) resolves a dry run. [The warm HTTP runner](../../scripts/run-qwen4-warm-local.py) compares cache policies with greedy, thinking-disabled requests, rejects reasoning output and runs without a disk KV store. Neither currently provides the required guarded MTP comparison. Extend the runner in a separate mode with the existing lifecycle, model, memory, timeout and cleanup checks. Freeze cache policy on both arms.
+- **Reproduced telemetry gap.** [The session teardown in ds4.c](https://github.com/daniele21/korgis-native/blob/1e6fe9ba6a155563b3e00cd249e0dfd5d7462dad/ds4.c#L77565-L77568) emits counts before their labels. Feeding the synthetic native-format line `ds4: Qwen4-35B-A3B mtp: 11 verify cycles, 7 first drafts accepted (63.6%)` to `parse_mtp_telemetry` yields `present=True` and two null counters. The current matcher expects label/value pairs. Add a regression expecting 11 and 7, cover missing, malformed and repeated summaries, and preserve the original format. Separate session totals from request deltas. First-draft accepts alone cannot establish second-draft acceptance or emitted tokens per cycle. Missing evidence stays unknown. If a session ends without a summary, record it as unverified.
+- Capture the final streamed usage and timings, TTFT to reasoning and visible text separately, completion, reasoning and cached token counts, finish reason, cancellation and release of the process and port. Cross-check server timings with client elapsed time. Test reasoning separately from the no-thinking control. Keep exact output hashes per arm and count changed or truncated answers.
+- On a quiet Mac, run the strict 16-token reference canary first. Preserve the existing level-1 pressure and swap-growth limits in section 5. If refused, save the phase and host state, then investigate rank 2. A warning override cannot qualify a result.
+
+**Rank 1 · Qualify the integrated path before adding speculative methods.** The [profile](../../profiles/qwen4/m6-32gb-static2-mtp-research.json) and [server](../../ds4_server.c) support the experiment. Keep static2, 701 effective slots after staging within 2 GiB, four Utility workers, chunk 128, ctx 4096, one session and the same executable. A uses the default off path. B uses the helper's explicit server flags, adaptive draft vocabulary and auto depth. Confirm zero speculative work on A and positive verified cycles on eligible B requests. Capture effective mode, including any fallback. Test sampled requests in single-session mode. In [the Qwen4 cycle](https://github.com/daniele21/korgis-native/blob/1e6fe9ba6a155563b3e00cd249e0dfd5d7462dad/ds4.c#L78331-L78388) positive-temperature exact sampling forces depth 2. Greedy can use adaptive depth. A forced depth-3 sweep on exact sampled traffic would mislabel the result.
+
+| Order | Paired workload | Question / decision |
+|---|---|---|
+| 1 | Fresh Italian chat, 128 input / up to 64 output, greedy | Does startup or TTFT erase the benefit? Report process startup separately. |
+| 2 | Fixed code and Italian prose, 512 / up to 128, greedy then fixed-seed sampled | Does the CLI signal survive streaming and target verification? Make code the primary long-generation screen. |
+| 3 | Same-prefix follow-up, divergent suffix, then independent prompt | Check exact response, cached tokens and predictor reset across turns. Use separate sessions for unrelated timing trials. |
+| 4 | Cancel prefill with a healthy disk checkpoint, restart and replay, then cancel decode | Use an isolated run-owned disk store. Verify preservation, no cross-request state leak and cleanup. Keep these out of speed aggregates. |
+| 5 | Finalist only, ctx 8192 if admitted, up to 256 generated tokens with reasoning | Check context headroom, time to complete a correct answer and the pinned MCB subset. |
+
+Use two screening pairs in opposite orders, then six balanced pairs total on the primary finalist per section 5. Report refusal counts, every pair, medians, spread and pooled totals. Require parity and strict safety, at least 10% decode and 5% end-to-end benefit above noise on the target, with no unexplained regression over 5% on short-chat TTFT, elapsed time or footprint. Investigate outliers with all runs retained. Keep static2 off as fallback. A speed pass advances to quality review only.
+
+Keep NEON enabled on both arms. The existing 3.5–9.1× sampler microbenchmarks concern a fraction of a token. If attribution is needed, disable one NEON path at a time with MTP fixed, a sampled fixture and a greedy negative control. The adaptive 98,304-row draft screen already beat the full head by 6.3% at the same reported acceptance. Reopen vocabulary tuning only when observed draft cost or multilingual rejection warrants it.
+
+**Rank 2 · Separate host pressure from the slow decode regime.** These conditions can occur independently. In the [Wave 8 event reviewed in Wave 9](2026-12-11-wave9-regime-recovery.md), observed coordinator time on Efficiency cores and longer GPU intervals coincided in one spontaneous slow event. This does not establish a cause. Keep four workers and QoS fixed during rank 1.
+
+1. Sample before verification, after hashing, after load, at prefill peak, first decode, sustained decode and shutdown. Record process physical footprint, host anonymous/wired/compressed memory, pressure and swap deltas, graph and staging reservations, and any available Metal allocation/working-set counters. Unified-memory counters overlap. [Apple's recommended working set](https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize) is advisory. [The graph estimator](../../ds4.c) already reserves predictor snapshots for an embedded predictor. Check incremental live allocations before adding a second MTP allowance.
+2. On recurrence, use a short diagnostic with the same fixture to align 16-token timing windows, worker service/queue time, coordinator placement where available, GPU command interval union and read waits. Compare an observer-free replay to detect instrumentation overhead. Keep native teacher-forced and HTTP rates in separate series.
+3. If pressure precedes launch, defer on the occupied host. If load creates a repeatable peak, identify the allocation lifetime. If prefill dominates, run the chunk experiment below. If misses line up with idle GPU time, move to rank 4. If the slow regime occurs at normal pressure with no exposed I/O, investigate host scheduling and dispatch gaps before changing worker counts. Do not treat QoS as affinity.
+
+**Rank 3 · Recover expensive prefixes only where they are lost.** [The existing HTTP study](QWEN4-PERSISTENT-ENGINE.md) already shows 95.2% live prefix reuse on one continuation. [The integrated server changes](../SERVER.md) include checkpoint preservation on cancellation, single-write checkpointing and timing fields. First reproduce live reuse, then compare A→B→A with an identical system prefix, a branch in the middle and a restart with persisted state. Measure longest common token prefix, actual restored frontier, tokens reprocessed, bytes saved/written, restore latency and total time across turns. Use a fresh replay as correctness oracle. Zero reuse between unrelated prompts is expected.
+
+If a material gap persists, compare a bounded checkpoint at a turn boundary versus one at a shared branch point. Restore full-attention KV, convolution/recurrent state and model-specific history at the same token position. Invalidate incompatible model, tokenizer/template or state versions. Cap checkpoint bytes and retain healthy copies on failed writes. Advance only for at least 10% lower repeated-turn time beyond noise with exact replay and acceptable first-turn cost. Otherwise keep live reuse.
+
+**Rank 4 · Optimize mixed hits and misses.** [The v1 report](QWEN4-P0C-OPTIMISTIC-MOE-DESIGN.md) counted 560 of 640 layer visits with at least one miss in the canary. A separate timing sample reported a 92% expert hit rate. Different denominators and runs prevent deriving one from the other. The metric that matters is time waiting for the last required payload after useful resident work finishes. A lower cumulative sync counter can coexist with worse throughput.
+
+- Trace router completion, resident submit, first read issued, gate/up ready, down ready, last required read, queue wait and final reduction. Compare normal decode and MTP verification rows separately. Use bounded diagnostics, then time without observers. A difference between summed encoder durations and wall time cannot identify recoverable idle time.
+- [Current Metal implementation](https://github.com/daniele21/korgis-native/blob/1e6fe9ba6a155563b3e00cd249e0dfd5d7462dad/ds4_metal.m#L53654-L53983) already submits resident work while reading misses. The progressive gate/up callback requires lists and invokes a matrix kernel. Passing that callback unchanged for row decode would fail its precondition. First prototype a separate masked row implementation for T=1, then verify T=2/3 only when justified. Preserve shared-expert execution, slot order and identical reduction.
+- If read submission is late, test a separate variant issuing selected reads into bounded staging before waiting to install slab contents. Charge the bytes to the same budget. Protect every in-flight reader, handle duplicate selections, partial reads, cancellation and errors, and drain before reuse. No cross-layer prediction in this test. Validate all-hit, mixed and all-miss fixtures plus 16 exact hashes. Require a reproducible engine-level gain under section 5. Drop a timing-only win. Keep optimistic v1 excluded.
+
+**Rank 5 · Pick one resource experiment at a time.** For a prefill peak, compare 128 against 64 tokens per chunk on a 2,048-token prompt at ctx 4096 with explicit research settings. Chunk boundaries can change reduction order. Check logits against predeclared tolerances and require deterministic output parity. Record scratch peak, exact input, TTFT and total time. Try a larger chunk only when headroom and prompt cost justify it. Retain a smaller chunk for a newly admitted workload or a material peak reduction without unacceptable latency. Keep the existing default otherwise.
+
+For recurrent expensive misses, first reproduce current victims offline. [Metal](../../ds4_metal.m) already tracks route frequency and decay, and the [resident bitmap](2026-12-10-wave3b-resident-bitmap.md) speeds enumeration. Compare the effective policy against a byte-bounded policy ranking reuse by measured uncovered reload cost. Split tuning and evaluation by whole requests, include Italian, code and chat, and use only preceding accesses for prediction. Track all-resident layer fraction, blocked time per token, wasted prefetched bytes and evictions. Attempt one bounded prefetch only if held-out results justify it. Validate in the engine before claiming savings. Keep the SSD-backed n-gram table separate. Its descriptor already uses `F_NOCACHE` on macOS, and the warm runner has a separate hash option. Neither establishes the right read policy for expert data.
+
+### 6.3 Cross-runtime sources and boundaries
+
+External projects suggest tests. Their reported speeds are not inputs to the ranking. Links below were reviewed on 2026-12-26. Pin exact revisions and review licenses before any code reuse.
+
+| Source | Reusable idea for this engine | Boundary on the 32 GiB M6 |
+|---|---|---|
+| [DwarfStar](https://github.com/antirez/ds4/pull/1489) · ranks 1 and 4 | Verify existing Qwen4 MTP and use readiness of selected weights to overlap work. | V4.1 scheduling and cache residency differ. The local v1 regression outweighs a result on another model. |
+| [vLLM Metal](https://docs.vllm.ai/projects/vllm-metal/en/stable/speculative_decoding/) · ranks 1 and 6 | Record eligibility, fallback and useful work per verification. Consider history-based proposals for repetitive code only if native MTP falls short. | The documented greedy restrictions differ from our exact sampled path. Single-session throughput does not justify a paged multi-request scheduler by itself. |
+| [SGLang hybrid checkpoints](https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/hybrid_cache_checkpoints.mdx) · rank 3 | Place checkpoints where prefixes actually diverge and retain matching recurrent state. | Measure the bytes and restore cost of each extra frontier before introducing a tree. |
+| [llama.cpp MoE cache](https://github.com/ggml-org/llama.cpp/blob/master/docs/moe-cache.md) · rank 4 | Use bounded read slots and consume ready data progressively. | Separate read completion from safe cache installation. Its direct-I/O platform table does not prove a macOS speedup. |
+| [MLX LM](https://github.com/ml-explore/mlx-lm#long-prompts-and-generations) · ranks 2 and 5 | Treat chunk size as a prefill peak-memory control. | Keep token history intact. Rotating or quantized KV requires a separate quality study. |
+| [MoE-Infinity](https://github.com/EfficientMoE/MoE-Infinity) · rank 5 | Evaluate activation traces by request and predict expensive misses on held-out data. | Respect the original router and cap speculative reads. CPU and Metal share memory bandwidth. |
+| [Strata for Mac](https://github.com/annujk/strata/blob/main/docs/MAC.md) · rank 6 | Compare mapped expert views with bounded explicit staging on the same recorded access pattern. | Track faults, live footprint, read tails and GPU waits. A mapped view can still incur page faults and residency costs. |
+| [Fiddler](https://arxiv.org/abs/2402.07033) · rank 6 | Time a cold expert on CPU concurrently with resident Metal work only if GPU idle time remains. | The [concurrent copy study](2026-12-10-wave4bc-graph-resource-evidence.md) found lower logical copy rates on both processors when active together. CPU also needs the weights. Require equivalent arithmetic, ordered reduction and a net benefit after contention. |
+
+### 6.4 Decision record for each campaign
+
+Return one row per workload and arm with build and artifact IDs, effective configuration, selection reason, attempted/completed/refused requests, parity results, startup, first token, first visible answer, total elapsed, decode, peak footprint, pressure and swap. Include the relevant diagnostic from ranks 1–5, each paired ratio and the decision from section 5. Keep unavailable metrics null. Publish sanitized findings in the [evidence register](EVIDENCE-REGISTER.md) and update the [execution board](../EXECUTION.md). Keep KN-22/26 and release gates separate from this prioritization.
 
 ## 7. Reproduction entry points and current limitations
 
@@ -201,16 +283,18 @@ The current main research tree contains the guarded static candidate and histori
 
 ```bash
 python3 scripts/qwen4_engine.py self-test
+python3 scripts/qwen4_mtp_research.py --self-test
 python3 scripts/serve-qwen4.py --self-test
 python3 scripts/run-qwen4-regression-local.py --self-test
 python3 scripts/run-qwen4-warm-local.py --self-test
 PYTHONPATH=scripts python3 -c 'import qwen4_engine as e; print(e.source_manifest(e.ROOT))'
 ```
 
-These verify helper/source identity only, not a Metal build or model inference. P0-A–D experiment-specific switches, manifests and drivers are intentionally **not implemented yet**; inspect --help and publish guarded exact commands with each candidate. Do not pass proposed switches to current launchers (including MTP, which is currently off). Build only from a clean committed source in an isolated output directory; reuse existing matching builds where possible rather than repeatedly rebuild/re-hash. Existing strict static2 launch remains available on main, with the original profile and artifact. Do not change a running server or resume a different MCB binary.
+These checks cover helper behavior and pinned source identity. The MTP self-test needs local Git history containing `f2be9f8` and currently tests a label/value fixture. Section 6 documents the additional native-format test needed. Use `python3 scripts/qwen4_mtp_research.py dry-run server --help` to inspect research options. A dry run performs no inference. Build from a clean committed source into an isolated directory and retain matching manifests. Preserve the active server and any ongoing MCB run.
 
 ## 8. Decision log
 
 - 2026-12-25: upstream intake completed; prioritize host attribution, small exact sampling optimization, MTP feasibility, scheduling and M6 route audit. Keep static2 default and no vision/MTP/new quantization activation. Explicitly defer all unrelated platform/model changes. No native optimization implemented or newly measured by this plan.
 - 2026-12-26: consolidated `integration/qwen4-m6-p0-candidate` (base `f2be9f8`) onto `main` with updated `profiles/qwen4/native-source.json` (`ds4.c`, `ds4.h`, `ds4_server.c`). Integrated lanes: P0-A (`#1422`, `#1469`, S0 parity and 3.5–9.1× isolated speedup), P0-B (opt-in MTP research profile/helper; exploratory CLI screen +19.0%–+52.8% decode with `EXACT_MATCH`; default remains MTP off), and P1-E (`#1410`, `#1471`, `#1408`; unit tests PASS). Excluded lanes: P0-C v1 (`286e7d8`, `ITERATE` — 16/16 canary parity and lower `sync`/`bind`, but `-5.5%` ABBA and `-11.0%…-17.9%` MTP on 2 GiB due to 87.5% miss rate and pre-batch wait) and P0-D (`DS4_METAL_PLAIN_MV_NR0=1`, neutral `+0.81%`). `profiles/qwen4/m6-32gb-static2.json` remains byte-identical to `f2be9f8`. Next gate: clean build from updated `main` and combined HTTP qualification (MTP off vs on, `timings`/`reasoning_tokens`, prefix reuse, `#1410` cancel preservation) on a quiet M6 host; all formal KN gates remain OPEN.
+- 2026-12-26: cross-runtime review at `1e6fe9b` prioritizes strict admission, observable MTP off/on and slow-regime attribution. Confirmed a synthetic native-summary parsing gap. No new physical results or default changes.
 - Next: update this log with the exact base/head, evidence, status and decision for each P0 lane; update the execution board without marking formal gates closed on partial evidence.

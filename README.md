@@ -172,13 +172,12 @@ For cache sweeps, operator experiments and required evidence exports, follow the
 
 ## Roadmap
 
-The next research priorities are:
+The [ranked M6 experiments](docs/research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md#6-m6-priorities-after-integration) reflect the integrated NEON sampler, opt-in MTP profile and server changes.
 
-1. Recover a strict, stable baseline and attribute host memory/slow-regime behavior before new physical comparisons.
-2. Port exact ARM NEON sampling and qualify existing native MTP in an isolated profile.
-3. Investigate progressive expert I/O/Metal overlap and audit effective M6 kernel dispatch.
-4. Evaluate server replay/checkpoint correctness and tokenizer overhead separately.
-5. Close formal correctness, quality, API/session and integration gates before promoting defaults.
+1. Establish a strict baseline and verify native MTP counters on a quiet host.
+2. Compare MTP off/on over HTTP with cache policy and sampling implementation held constant. Track peak memory and slow decode episodes.
+3. Test prefix replay and cancellation. Measure redundant prefill and exposed expert-read waits before choosing the next optimization.
+4. Review correctness, quality, API and integration evidence before promoting defaults.
 
 Read the [detailed M6 upstream optimization plan](docs/research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md) for candidate commits and PRs, design hypotheses, measurements, safety gates and decision criteria.
 

@@ -1,6 +1,6 @@
 # Execution board
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. Candidate source import and exploratory physical inference verified; formal provenance, full baseline and release qualification remain open.
 
 ## Working model
@@ -181,18 +181,24 @@ Phase-policy source commit 87fb9970f369cd4044ea45205d4b6ff1099a49ae, hosted offl
 
 Integration lane `integration/qwen4-main-consolidation`: latest phase-policy base `79e6107b1349eec7ac0754521d4a014970b77636` (includes v0.1, HTTP, phase/cache research, import and foundation); independently merged brand head `e8c5d8790060ab80b365eab8e5303d2502d3f844`. Resolve README/status links and retain all December 17 evidence. Consolidate research source into main, not a release/default promotion; retain upstream pin and frozen baseline. No physical qualification is implied. The source/profile identity and working defaults must stay unchanged. Review of KN-BRAND-01 static assets is part of consolidation; full GitHub visual review remains separate.
 
+## December 26 cross-runtime priorities
+
+Documentation owner · coordinator on `docs/m6-cross-runtime-priorities`, reviewed base `1e6fe9ba6a155563b3e00cd249e0dfd5d7462dad`. [Ranked decisions and experiments](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md#6-m6-priorities-after-integration) cover KN-06/07/08/14/16–19/21/22/26. Source inspection and a synthetic MTP summary reproduction completed. No native changes or new physical qualification.
+
 [Detailed M6 upstream optimization plan](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md) is the canonical active research specification. The states below concern bounded exploratory lanes; existing formal KN task dependencies and gates above remain open/unmodified.
 
 | Lane | KN association | State | Write scope / next action |
 |---|---|---|---|
-| P0-0 host attribution | KN-07/08/17 | EXPLORATORY DONE; strict baseline OPEN | Host occupancy explained Dec 17 refusals; warning-override canary 16/16 bitwise vs Dec 17 ref; strict canary stopped at pressure 2 (swap 0). Re-run strict on quiet host |
+| P0-0 host attribution | KN-07/08/17 | EXPLORATORY DONE; strict baseline OPEN | Elevated host occupancy correlated with Dec 17 refusals; warning-override canary 16/16 bitwise vs Dec 17 ref; strict canary stopped at pressure 2 (swap 0). Re-run strict on quiet host |
 | P0-A NEON sampling | KN-06/19 | INTEGRATED (S0 verified); physical pending | `#1422` + `#1469` merged on `main` (opt-outs retained); `test_sampling` fast/safe-math PASS (8.6–9.1× top-k/full-vocab, 3.5× penalty). Combined sampled HTTP pending |
 | P0-B MTP profile | KN-06/14/21 | INTEGRATED opt-in; default OFF | Research profile/helper merged; exploratory CLI screen +19.0%–+52.8% decode with `EXACT_MATCH`. Combined HTTP off/on qualification pending |
-| P0-C streamed overlap | KN-14/17/18 | ITERATE (v1 excluded) | Design doc merged; v1 (`286e7d8`) 16/16 parity but `-5.5%` ABBA / `-11.0%…-17.9%` MTP on 2 GiB (87.5% miss rate). Preserved on research branch; next redesign needs overlap without pre-batch drain |
+| P0-C streamed overlap | KN-14/17/18 | ITERATE (v1 excluded) | Design doc merged; v1 (`286e7d8`) 16/16 parity but `-5.5%` ABBA / `-11.0%…-17.9%` MTP on 2 GiB (87.5% of canary layer visits had a miss). Preserved on research branch; next redesign needs overlap without pre-batch drain |
 | P0-D M6 path audit | KN-19 | NEUTRAL (not promoted) | `DS4_METAL_PLAIN_MV_NR0=1` ABBA `512/64` +0.81% (neutral); existing M5/M6 predicates retained |
 | P1-E session/server | KN-06/14/26 | INTEGRATED (S0 verified); HTTP pending | `#1410` + `#1471` + `#1408` merged; `ds4-server` unit tests PASS. Combined HTTP replay/cancel/timings check pending |
 | P1-F tokenizer | KN-06/07 | DEFERRED | Measure CPU tokenization fraction first |
-| Combined candidate | KN-22/26 | READY for quiet-host HTTP test | Build from updated `main` and run combined HTTP test (MTP off vs on, `timings`/`reasoning_tokens`, prefix reuse, `#1410` cancel preservation) once host is quiet; formal gates remain OPEN |
+| MTP telemetry and guarded HTTP comparison | KN-06/07/21 | READY offline | Parse native teardown counts, validate streamed timings and reasoning, add isolated static2 off/on mode. Existing dry run and warm-cache comparison serve different purposes. |
+| Combined candidate | KN-22/26 | Physical comparison pending strict baseline and harness | Clean Mac build, strict canary, HTTP MTP off/on with NEON held constant, replay and cancellation checks. Track pressure and slow-regime windows. Formal gates remain OPEN. |
+| Conditional follow-ups | KN-14/16/17/18/19 | Evidence dependent | Prioritize lost shared prefixes or exposed expert waits according to measured request cost. Select one memory experiment if peak or reload cost warrants it. |
 
 Do not dispatch inference while another MCB/server job occupies the Mac. Use existing guarded launchers, unique manifests and exact binary identity; a forced warning-override campaign cannot close strict qualification. No new experiments have been implemented or executed by the plan itself.
 

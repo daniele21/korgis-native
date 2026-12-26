@@ -1,10 +1,11 @@
 # Documentation index
 
-Updated 2026-12-25. This index is the entry point; the technical roadmap and execution board remain canonical for scope and formal gates.
+Updated 2026-12-26. This index is the entry point; the technical roadmap and execution board remain canonical for scope and formal gates.
 
 | Document | Purpose |
 |---|---|
-| [M6 upstream optimization plan (2026-12-25)](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md) | Current priorities, upstream candidates, research design and gates |
+| [M6 ranked experiments](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md#6-m6-priorities-after-integration) | Integrated features, cross-runtime ideas, cost, evidence and decision criteria |
+| [M6 upstream optimization plan (2026-12-26)](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md) | Current priorities, upstream candidates, research design and gates |
 | [Current status](STATUS.md) | Objective, actual performance, qualification and limitations |
 | [Evidence register](research/EVIDENCE-REGISTER.md) | Findings by subsystem, measured outcomes, negative results, provenance |
 | [Physical P0 results](research/2026-12-11-p0-physical-results.md) | Reviewed matched P0 results and 2–12 GiB capacity sweep |
