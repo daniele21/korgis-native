@@ -312,7 +312,8 @@ def audit(name, raw, results, warm):
     return evidence
 
 
-def run_arm(args, arm, report, identity, guard, initial):
+def run_arm(args, arm, report, identity, guard, initial, *, specs=None,
+            direct_ids=None, supervised=False):
     name = arm["name"]
     profile = name.rsplit("_", 1)[0]
     source = STREAMED.get(profile, profile)
@@ -320,13 +321,17 @@ def run_arm(args, arm, report, identity, guard, initial):
     exe = Path(build["paths"][source])
     if engine.digest(exe) != build["sha256"][source]:
         raise RuntimeError("binary changed: " + source)
-    dest = args.out / f"{arm['round']:02d}-{name}"
+    dest = args.out / f"{arm['round']:02d}-{arm.get('policy', name)}"
     dest.mkdir()
     log = dest / "server.log"
     engine.busy()
     http.port_free(args.port)
     reg.unchanged(args.model, identity)
     cmd, env = server_config(name, exe, args.model, args.port)
+    if direct_ids is not None:
+        if HYBRID.get(profile) != len(direct_ids):
+            raise ValueError("wrong number of selected layers")
+        env["DS4_KN_QWEN4_DIRECT_IDS"] = ",".join(map(str, direct_ids))
     arm.update(command=cmd, env={k: v for k, v in env.items() if k.startswith("DS4_")},
                results={}, warmup=None, rss_peak_mib=None)
     save(args.out / "report.json", report)
@@ -354,7 +359,7 @@ def run_arm(args, arm, report, identity, guard, initial):
             start = time.monotonic()
             proc = subprocess.Popen(cmd, cwd=exe.parent if profile != "llama" else dest,
                                     env=env, stdout=stream, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+                                    start_new_session=not supervised)
             while time.monotonic() - start < 300:
                 check()
                 try:
@@ -370,11 +375,18 @@ def run_arm(args, arm, report, identity, guard, initial):
             check()
             arm["startup_s"] = time.monotonic() - start
             arm["backend"] = check_server(name, log.read_text(errors="replace"))
+            if supervised and profile in HYBRID:
+                raw = log.read_text(errors="replace")
+                ids = range(HYBRID[profile]) if direct_ids is None else direct_ids
+                mask = sum(1 << i for i in ids)
+                if re.findall(r"kn-direct-mask=([0-9a-f]{16})", raw) != [f"{mask:016x}"]:
+                    raise RuntimeError("direct placement mismatch")
+                arm["backend"].update(layer_ids=list(ids), direct_bytes=int(HYBRID_LINE.search(raw)[2]))
             if args.mode == "screen":
                 warm = http.workload_spec("warm", [{"role": "user", "content": "Reply only OK."}],
                                           8, http.GREEDY)
                 arm["warmup"], _ = measure(args.port, warm, check, log, name)
-            for spec in suite(args.mode):
+            for spec in (suite(args.mode) if specs is None else specs):
                 reg.unchanged(args.model, identity)
                 key = spec["name"]
                 print(" ", key, flush=True)
@@ -388,7 +400,16 @@ def run_arm(args, arm, report, identity, guard, initial):
             check()
     finally:
         if proc is not None:
-            base.stop(proc)
+            if not supervised:
+                base.stop(proc)
+            elif proc.poll() is None:
+                # The discovery supervisor owns the process group, including make.
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
             arm["exit_code"] = proc.returncode
         arm["memory"] = reg.hash_memory_summary(samples, initial)
         arm["vm_delta"] = reg.vm_delta(before, local.snapshot(base))

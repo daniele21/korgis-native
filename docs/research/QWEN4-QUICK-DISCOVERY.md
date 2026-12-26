@@ -1,0 +1,93 @@
+# Qwen4 Quick Discovery on Mac mini M6
+
+KN-17/19/22 · Exploratory local screen. Compare Smart4 with Hybrid4 at
+equal direct bytes, then measure its gap to Hybrid8. Keep the 701-slot
+static cache, four utility workers, chunk 128, context 4096, greedy HTTP,
+MTP enabled and thinking disabled. No changes to the frozen reference or
+default layer policy.
+
+## Run on a quiet M6 with 32 GiB
+
+Stop other inference jobs. Use the existing Qwen4 routed Q4_K / BF16 GGUF,
+an arm64 terminal, Git, Python 3 and the Apple build tools. Keep port 18195
+free. The build uses only the native server. It takes a fresh Git archive
+and compiles locally. There are no upstream downloads in the runner.
+
+```bash
+(
+  set -e
+  cd "$HOME/Personal/korgis-native"
+  git fetch origin experiment/qwen4-quick-discovery
+  D="$HOME/Personal/korgis-native-results/quick-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$HOME/Personal/korgis-native-results"
+  mkdir "$D"
+  git worktree add --detach "$D/work" FETCH_HEAD
+  cd "$D/work"
+  echo "$D"
+  caffeinate -i python3 -u scripts/run-qwen4-quick-discovery.py --out "$D/run"
+)
+```
+
+The runner starts its 1,500 s monotonic budget before preflight, build,
+GGUF verification, calibration and measurements. Git checkout precedes
+the timer. The supervisor reserves the last eight seconds for stopping
+its own worker group and saving the report. An interrupted or timed-out
+campaign keeps per-request checkpoints and produces no ranking.
+Exit codes include 124 for timeout and 130 for interruption.
+
+For a separate read-only monitor in another terminal, run after startup.
+
+```bash
+D=$(ls -dt "$HOME/Personal/korgis-native-results"/quick-20* | head -n 1)
+python3 "$D/work/scripts/run-qwen4-quick-discovery.py" --out "$D/run" --watch
+```
+
+The monitor reads the selected campaign every two seconds. Ctrl-C in the
+monitor stops only the monitor. Ctrl-C in the launch terminal interrupts the
+campaign. The monitor displays the last sampled memory values. See
+`run/build.log` while compiling, `run/report.json` for local diagnostics and
+`run/summary.md` plus `run/summary.json` for the shareable results.
+Each invocation requires a new output directory. Optional flags include
+`--cases coding`, `--cases json`, `--coding-tokens 256`, `--json-tokens 128`,
+`--port 18195` and `--model /path/to/identical.gguf`.
+
+## Protocol
+
+1. Check host, exclusive lock, model hash with F_NOCACHE, source manifest,
+   executable digest, cache plan, actual worker pool, MTP and Metal.
+   Pressure must remain 1. Stop if swap grows by more than 64 MiB from
+   pre-build baseline. Wired memory is sampled system-wide every ~2 s while
+   guards run. It overlaps with process RSS. Neither equals direct bytes.
+2. Run static2 on two held-out prompts of up to 96 tokens each. Rank L0–39
+   by cumulative streamed decode (wall minus entry sync) per call, including
+   warmup, breaking ties by ascending ID. This is a CPU timing proxy including
+   lookup and staging. L40 stays streamed. Freeze the four IDs before evaluation.
+3. Execute Hybrid4, Smart4, Hybrid8 and the reverse order, each in a new
+   process with an eight-token warmup, no page-cache purge. The first and last
+   use prefix placement. Smart4 passes four unique trunk IDs through
+   `DS4_KN_QWEN4_DIRECT_IDS` alongside `--ssd-streaming-full-layers 4`.
+   Confirm the mask at startup and the streamed layer set at shutdown.
+4. Default measurements are six pairs of code (256 tokens) and JSON (128)
+   for 12 requests, up to 2,304 measured tokens. Warmups and calibration
+   are additional. Require equal output hashes, input counts, cache counts,
+   finish reasons and output lengths per workload. Require complete
+   schema-valid JSON. Capped code measures decode only.
+5. Review both paired ratios. A Smart4 median within 5% of or faster than
+   Hybrid8 on both workloads merits confirmation. A gain of at least 10%
+   over Hybrid4 is a second signal. Review spread and conflicts before any
+   follow-up. If calibration selected the prefix, interpret as A/A. Two rounds
+   do not qualify a release, memory capacity or application correctness.
+
+## Offline evidence
+
+```bash
+python3 tests/test_qwen4_quick_discovery.py -v
+python3 tests/test_qwen4_cross_runtime.py -v
+python3 scripts/qwen4_engine.py self-test
+python3 scripts/run-qwen4-mtp-http-local.py --self-test
+```
+
+Linux checks passed for the C selection fixture, complete SSE matrix with
+simulated servers, memory refusal retaining partial results, missing costs,
+parity and byte mismatch rejection, timeout including a TERM-resistant child,
+and existing cross-runtime controls. The Mac build and measurements remain open.

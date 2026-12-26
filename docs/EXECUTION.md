@@ -295,3 +295,17 @@ valid/complete). Round 2 was not completed for resident arms because `dwarfstar_
 Per-request `kn-req-metrics` showed MTP saves nearly the same time per token in
 `native` (`-17.6 ms/t`) and `static2` (`-15.9 ms/t`) on `code-long-greedy`; the
 gap is the `~44.7 ms/t` streaming overhead not amortized by MTP.
+
+### KN-17/19/22 · Quick Discovery (2026-12-27)
+
+Exploratory owner Codex, branch `experiment/qwen4-quick-discovery`, base
+`1b97cd71383fbb177bc3497717c6ab32c6ca0ffb`. Keep formal gates open.
+Hypothesis: four cost-ranked trunk layers approach hybrid8 (within 5% on
+both workloads) at the direct byte count of hybrid4. Freeze selection on
+separate calibration prompts. Stop on memory, MTP, placement or parity
+failure. Cap local build and paired discovery together at 25 minutes.
+
+[Runbook and evidence](research/QWEN4-QUICK-DISCOVERY.md). Offline PASS
+for six discovery tests, eleven cross-runtime tests, native selector fixture,
+C syntax, manifest, engine and HTTP self-tests. Next step is an exclusive
+physical run on the M6. No Metal build, hardware result or default change.

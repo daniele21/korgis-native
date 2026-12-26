@@ -8900,18 +8900,49 @@ static DS4_MAYBE_UNUSED bool weights_model_map_decode_static_spans(
     return model_map_span_vec_finish(spans);
 }
 
-/* Static decode spans plus the routed expert tensors of the KN hybrid
- * direct prefix [0, n_direct), which run on resident kernels in place. */
+/* One immutable placement mask for mapping, admission and both graphs.
+ * Without an override the existing full-layers flag selects a prefix. */
+static DS4_MAYBE_UNUSED bool qwen4_direct_selection(
+        const char *ids, uint32_t count, uint32_t trunk, uint64_t *out) {
+    if (!out || trunk > 64 || count > trunk || (ids && !count)) return false;
+    uint64_t mask = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t il = i;
+        if (ids) {
+            if (*ids < '0' || *ids > '9') return false;
+            il = 0;
+            do {
+                il = il * 10u + (uint32_t)(*ids++ - '0');
+                if (il >= trunk) return false;
+            } while (*ids >= '0' && *ids <= '9');
+            if (i + 1 < count) {
+                if (*ids != ',') return false;
+                ++ids;
+            } else if (*ids) return false;
+        }
+        const uint64_t bit = UINT64_C(1) << il;
+        if (mask & bit) return false;
+        mask |= bit;
+    }
+    *out = mask;
+    return true;
+}
+
+static inline bool qwen4_is_direct(uint64_t mask, uint32_t il) {
+    return il < 64 && (mask & (UINT64_C(1) << il)) != 0;
+}
+
+/* Static decode spans plus routed expert tensors for the selected layers. */
 static DS4_MAYBE_UNUSED bool weights_model_map_qwen4_hybrid_spans(
         const ds4_weights *w,
-        uint32_t n_direct,
+        uint64_t direct_mask,
         ds4_model_map_span_vec *spans) {
-    if (!w || !spans || n_direct > DS4_N_LAYER) return false;
+    if (!w || !spans) return false;
     memset(spans, 0, sizeof(*spans));
     model_map_span_vec_include_one(spans, w->token_embd);
     for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
         model_map_span_vec_include_layer_decode_static(spans, &w->layer[il]);
-        if (il < n_direct) {
+        if (qwen4_is_direct(direct_mask, il)) {
             const ds4_layer_weights *l = &w->layer[il];
             if (!l->ffn_gate_exps || !l->ffn_up_exps || !l->ffn_down_exps) {
                 free(spans->v);
@@ -44900,6 +44931,7 @@ struct ds4_engine {
     /* KN hybrid direct: Qwen4 Metal trunk prefix layers whose routed experts
      * are read in place from the mapped GGUF instead of the SSD cache. */
     uint32_t qwen4_direct_layers;
+    uint64_t qwen4_direct_mask;
     uint32_t ssd_streaming_preload_experts;
     uint64_t startup_model_span_bytes;
     ds4_ssd_memory_lock simulated_memory;
@@ -60500,8 +60532,8 @@ typedef struct ds4_qwen4_gpu_graph {
     uint32_t n_block_cap;
     uint32_t sel_stride;
     bool ssd_streaming;
-    /* Layers [0, direct_layers) bypass routed SSD streaming (KN hybrid direct). */
-    uint32_t direct_layers;
+    /* Trunk layers that bypass routed SSD streaming (KN hybrid direct). */
+    uint64_t direct_mask;
     /* false when the scratch above is borrowed from the engine's arena */
     bool owns_scratch;
     ds4_gpu_tensor *R, *xn, *lo, *inj, *mixed, *blk;
@@ -61599,7 +61631,7 @@ static bool qwen4_graph_moe_impl(ds4_qwen4_gpu_graph *g, const ds4_model *m, con
     const bool shared_dense = false;
 #endif
 #ifdef DS4_HAS_QWEN4_METAL
-    if (g->ssd_streaming && il >= g->direct_layers) {
+    if (g->ssd_streaming && !qwen4_is_direct(g->direct_mask, il)) {
         uint64_t gate_bytes = 0, down_bytes = 0;
         if (!streaming_layer_gate_down_expert_bytes(l, &gate_bytes, &down_bytes) ||
             l->ffn_gate_exps->type != l->ffn_up_exps->type ||
@@ -62628,7 +62660,7 @@ static int generate_qwen4_metal_argmax(
         return 1;
     }
     g->ssd_streaming = ssd_streaming;
-    g->direct_layers = (ssd_streaming && engine) ? engine->qwen4_direct_layers : 0u;
+    g->direct_mask = (ssd_streaming && engine) ? engine->qwen4_direct_mask : 0u;
     if (!qwen4_graph_load_steering(g, directional_steering_file,
                                   directional_steering_attn, directional_steering_ffn)) {
         qwen4_graph_free(g);
@@ -74231,16 +74263,17 @@ static DS4_MAYBE_UNUSED bool qwen4_streaming_staging_bytes(
     return true;
 }
 
-/* Routed expert bytes of the KN hybrid direct prefix [0, n). These tensors
+/* Routed expert bytes of selected KN hybrid direct layers. These tensors
  * are mapped in place (file-backed, pageable unless explicitly locked) and
  * are admitted in addition to the streaming expert cache target. */
 static DS4_MAYBE_UNUSED bool qwen4_direct_layer_bytes(
-        const ds4_weights *weights, uint32_t n, uint64_t *bytes_out) {
+        const ds4_weights *weights, uint64_t mask, uint64_t *bytes_out) {
     if (!bytes_out) return false;
     *bytes_out = 0;
-    if (!weights || n > DS4_N_LAYER) return false;
+    if (!weights) return false;
     uint64_t total = 0;
-    for (uint32_t il = 0; il < n; il++) {
+    for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
+        if (!qwen4_is_direct(mask, il)) continue;
         const ds4_layer_weights *l = &weights->layer[il];
         if (!l->ffn_gate_exps || !l->ffn_up_exps || !l->ffn_down_exps) return false;
         total = ds4_add_sat_u64(total, ds4_add_sat_u64(l->ffn_gate_exps->bytes,
@@ -74277,7 +74310,7 @@ static bool qwen4_streaming_memory_admit(ds4_engine *e, uint64_t graph_bytes, bo
         !ds4_streaming_routed_expert_bytes(&e->weights, &expert_bytes) ||
         !ds4_streaming_cacheable_expert_count(&e->weights, &max_experts, NULL) ||
         !qwen4_streaming_staging_bytes(&e->weights, e->glm_mtp, &staging) ||
-        !qwen4_direct_layer_bytes(&e->weights, e->qwen4_direct_layers, &direct)) return false;
+        !qwen4_direct_layer_bytes(&e->weights, e->qwen4_direct_mask, &direct)) return false;
     const uint64_t fixed = ds4_add_sat_u64(ds4_add_sat_u64(ds4_add_sat_u64(statics, direct),
         e->vision_model.size),
         ds4_add_sat_u64(graph_bytes, ds4_add_sat_u64(staging, 2u * gib)));
@@ -74584,7 +74617,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
         }
         /* KN hybrid direct (experimental): for Qwen4 Metal SSD streaming,
          * --ssd-streaming-full-layers N maps the routed experts of trunk
-         * layers [0, N) in place and runs them on the resident kernels.
+         * layers [0, N) by default. Quick Discovery can name N trunk IDs.
          * Unlike GLM, these bytes are added on top of the expert cache
          * target, so the cache/staging of the static profile is unchanged. */
         if (e->ssd_streaming && e->ssd_streaming_full_layers) {
@@ -74602,7 +74635,15 @@ static int ds4_engine_open_internal(ds4_engine **out,
                         n, trunk);
                 n = trunk;
             }
+            if (!qwen4_direct_selection(getenv("DS4_KN_QWEN4_DIRECT_IDS"), n, trunk,
+                                        &e->qwen4_direct_mask)) {
+                fprintf(stderr, "ds4: expected %u unique Qwen4 trunk layer IDs\n", n);
+                ds4_engine_close(e);
+                *out = NULL;
+                return 1;
+            }
             e->qwen4_direct_layers = n;
+            fprintf(stderr, "kn-direct-mask=%016" PRIx64 "\n", e->qwen4_direct_mask);
 #else
             fprintf(stderr, "ds4: Qwen hybrid direct layers require the Metal backend\n");
             ds4_engine_close(e);
@@ -75462,7 +75503,8 @@ static int ds4_engine_open_internal(ds4_engine **out,
             getenv("DS4_QWEN4_DIRECT_LOCK") != NULL) {
             const size_t page = (size_t)getpagesize();
             uint64_t locked = 0, failed = 0;
-            for (uint32_t il = 0; il < e->qwen4_direct_layers; il++) {
+            for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
+                if (!qwen4_is_direct(e->qwen4_direct_mask, il)) continue;
                 const ds4_layer_weights *l = &e->weights.layer[il];
                 const ds4_tensor *ts[3] = {l->ffn_gate_exps, l->ffn_up_exps, l->ffn_down_exps};
                 for (uint32_t k = 0; k < 3; k++) {
@@ -75573,7 +75615,7 @@ static int ds4_engine_open_internal(ds4_engine **out,
             ds4_model_map_span_vec spans;
             bool spans_ok = false;
             if (ds4_model_is_qwen4() && e->qwen4_direct_layers) {
-                spans_ok = weights_model_map_qwen4_hybrid_spans(&e->weights, e->qwen4_direct_layers, &spans);
+                spans_ok = weights_model_map_qwen4_hybrid_spans(&e->weights, e->qwen4_direct_mask, &spans);
             } else if (DS4_MODEL_FAMILY == DS4_MODEL_FAMILY_DEEPSEEK41 || ds4_model_is_qwen4()) {
                 spans_ok = weights_model_map_decode_static_spans(&e->weights, true, true, &spans);
             } else if (load_slice) {
@@ -77318,7 +77360,7 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
                     cap_tokens, (double)arena / (1024.0 * 1024.0 * 1024.0));
         }
         s->qwen4_graph.ssd_streaming = e->ssd_streaming;
-        s->qwen4_graph.direct_layers = e->ssd_streaming ? e->qwen4_direct_layers : 0u;
+        s->qwen4_graph.direct_mask = e->ssd_streaming ? e->qwen4_direct_mask : 0u;
         qwen4_graph_reset(&s->qwen4_graph);
         if (!qwen4_graph_load_steering(&s->qwen4_graph,
                                        e->directional_steering_file,
