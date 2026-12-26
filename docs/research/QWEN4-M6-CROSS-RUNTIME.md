@@ -1,6 +1,6 @@
 # Qwen4 su Mac mini M6 32 GiB | Confronto HTTP tra tre motori
 
-KN-06/07/21/22 · Esperimento locale. Le misure fisiche sono ancora da raccogliere.
+KN-06/07/21/22 · Esperimento locale. Il confronto a 2 GiB è in attesa di misure sul Mac.
 
 Confrontiamo il tempo necessario per ottenere la stessa risposta e il costo in
 memoria. Prima misuriamo quanto cambia ciascun motore attivando MTP. Poi
@@ -13,13 +13,19 @@ quanto incide la gestione degli esperti dentro Korgis Native.
 | `dwarfstar` | [DwarfStar upstream 3386db40](https://github.com/antirez/ds4/commit/3386db4074203644fe089be721aa20a4c8069b7a) | Metal senza streaming esplicito degli esperti, MTP off/on |
 | `native` | Korgis Native compilato da `git archive HEAD` | Stessa politica degli esperti di DwarfStar, MTP off/on |
 | `static2`, opzionale | Stesso binario di `native` | Streaming SSD, budget 2 GiB, 701 slot effettivi, quattro worker utility, MTP off/on |
+| `dwarfstar_static2`, opzionale | Stesso binario di `dwarfstar` | Streaming SSD, budget 2 GiB, 701 slot richiesti dal controllo, limite di quattro lettori, MTP off/on |
 
 Il percorso chiamato `resident` nel report indica l'assenza dello streaming
 esplicito. Non garantisce che ogni pagina del GGUF resti in RAM. Il confronto
 `static2/native` include cache, staging e worker. Da solo non isola il costo
 di una chiamata `pread`. La baseline congelata `bcead18` resta separata.
 
-## Esecuzione sul Mac
+## P0.1 · Confronto a 2 GiB sul Mac
+
+I tentativi precedenti con i pesi residenti si sono interrotti per pressione
+di memoria. Il confronto seguente esegue soltanto i due profili in streaming,
+con i controlli rigorosi. La build deve appartenere alla revisione corrente.
+Usare una cartella nuova e conservare quella di `3956785` per i risultati storici.
 
 Usare un terminale arm64 sul Mac inventariato, Git, Python 3, strumenti di
 compilazione Apple con Metal e CMake. Lasciare liberi la porta 18195 e il Mac
@@ -43,14 +49,37 @@ cd "$HOME/Personal/korgis-native" && (
   echo "Worktree $W"
   echo "Risultati $D"
   python3 "$R" prepare --build-dir "$D/build" --build-llama
-  python3 "$R" probe --build-dir "$D/build" --out "$D/probe"
-  python3 "$R" screen --build-dir "$D/build" --out "$D/screen"
+  python3 "$R" probe --build-dir "$D/build" --out "$D/probe" --profiles dwarfstar_static2 static2
+  python3 "$R" screen --build-dir "$D/build" --out "$D/screen" --rounds 2 --profiles dwarfstar_static2 static2
+  cat "$D/screen/summary.md"
 )
 ```
 
-Per includere la cache da 2 GiB fin dal primo confronto aggiungere
-`--profiles llama dwarfstar native static2` alla fine di entrambe le righe
-`probe` e `screen`. Si passa da 48 a 64 richieste misurate. Per usare un
+Il probe esegue quattro richieste. Lo screen misura 32 richieste oltre a otto
+riscaldamenti. Confrontare `static2_off/dwarfstar_static2_off` e
+`static2_on/dwarfstar_static2_on`, poi il beneficio on/off per ciascun motore.
+La colonna `Decode ms saved/token` è la mediana delle differenze per giro
+`1000 / tok_s_riferimento - 1000 / tok_s_candidato`. Un valore positivo
+indica un risparmio. Verificare sempre testo, lunghezza, stabilità e tempo totale.
+
+Entrambi i profili usano chunk 128, lo stesso budget per staging e cache e
+un limite di quattro thread `pread`. Il [codice upstream](https://github.com/antirez/ds4/blob/3386db4074203644fe089be721aa20a4c8069b7a/ds4_metal.m)
+parte da nove. Il runner imposta `DS4_METAL_STREAMING_EXPERT_PREAD_THREADS=4`
+anche per DwarfStar. Solo Korgis Native espone i log per verificare pool e QoS.
+Il runner rifiuta capacità effettive diverse da 701 slot. Controllare anche
+staging, memoria, presenza nei log dell'encoder vision e pressione. La memoria
+totale può differire. Il confronto comprende le differenze tra revisioni dei
+motori, incluse vision e telemetria, e non attribuisce il risultato a una singola patch.
+
+I contatori numerici per richiesta di Korgis Native sono in
+`summary.json → runs[].results.<caso>.mtp` e `.moe_decode`.
+Per DwarfStar la verifica MTP rimane a livello di sessione. L'assenza dei
+contatori per richiesta non equivale a zero letture o zero cicli.
+
+## Altri profili e build
+
+Senza `--profiles` il runner conserva i tre profili residenti. Il comando
+sopra prepara tutti i binari ma non carica il modello in llama.cpp. Per usare un
 `llama-server` già disponibile sostituire `--build-llama` con
 `--llama-server "/percorso/llama-server"`. La versione e l'hash del binario
 sono registrati. In questo caso la revisione del sorgente rimane sconosciuta.
@@ -122,6 +151,6 @@ sull'host. Per controllare la matrice e i test sintetici senza caricare il GGUF
 eseguire dalla radice del repository
 
 ```bash
-python3 scripts/run-qwen4-cross-runtime.py plan
+python3 scripts/run-qwen4-cross-runtime.py plan --profiles dwarfstar_static2 static2
 python3 tests/test_qwen4_cross_runtime.py -v
 ```
