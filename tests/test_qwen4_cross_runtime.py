@@ -32,7 +32,8 @@ if llama:
 else:
     print("ds4: Metal device Apple M6")
 if "--ssd-streaming" in sys.argv:
-    print("Qwen SSD: 3 GiB static weights, 1 GiB graph reserve, 1 GiB staging, 701 cached experts (1.9 GiB)")
+    print("Qwen SSD: 5.41 GiB static weights, 0.40 GiB graph reserve, 0.84 GiB staging, 701 cached experts (1.16 GiB)")
+if "--ssd-streaming" in sys.argv and native:
     print("kn-pool threads=4")
     for i in range(4):
         print(f"kn-worker id={i} qos=17 relative=0")
@@ -121,7 +122,7 @@ class CrossRuntime(unittest.TestCase):
             self.assertNotIn("DS4_QWEN4_MTP_DEPTH", env)
             self.assertNotIn("LLAMA_ARG_SPEC_TYPE", env)
             self.assertNotIn("--ngrams-in-ram", cmd)
-            self.assertEqual("--ssd-streaming" in cmd, name.startswith("static2"))
+            self.assertEqual("--ssd-streaming" in cmd, "static2" in name)
             if name.startswith("llama"):
                 self.assertIn("--no-cache-prompt", cmd)
                 self.assertEqual("draft-mtp" in cmd, name.endswith("_on"))
@@ -129,8 +130,25 @@ class CrossRuntime(unittest.TestCase):
                 self.assertEqual(env["DS4_QWEN4_MTP_PREFILL"], "off")
                 self.assertEqual("--mtp" in cmd, name.endswith("_on"))
 
+    def test_upstream_streaming(self):
+        self.assertEqual(bench.STREAMED["dwarfstar_static2"], "dwarfstar")
+        for state in ("off", "on"):
+            name = "dwarfstar_static2_" + state
+            cmd, env = bench.server_config(name, "bin", "same.gguf", 18195)
+            alt, kn = bench.server_config("static2_" + state, "bin", "same.gguf", 18195)
+            self.assertEqual(cmd, alt)
+            self.assertEqual(cmd[cmd.index("--ssd-streaming-cache-experts")+1], "2GB")
+            self.assertEqual(cmd[cmd.index("--prefill-chunk")+1], "128")
+            self.assertEqual(env[engine.THREADS], "4")
+            self.assertEqual(kn[engine.THREADS], env[engine.THREADS])
+            self.assertFalse(any(k.startswith("DS4_KN_") for k in env))
+            for raw in ("", "Qwen SSD: 5.41 GiB static weights, 0.40 GiB graph reserve, "
+                            "0.84 GiB staging, 700 cached experts (1.15 GiB)"):
+                with self.assertRaisesRegex(RuntimeError, "capacity mismatch"):
+                    bench.check_server(name, "Metal device Apple M6 " + raw)
+
     def test_mtp_proof(self):
-        for name in ("llama_on", "dwarfstar_on"):
+        for name in ("llama_on", "dwarfstar_on", "dwarfstar_static2_on"):
             with self.assertRaises(RuntimeError):
                 bench.audit(name, "requested mtp", {}, None)
         raw = "ds4: Qwen4-35B-A3B mtp: 3 verify cycles, 1 first drafts accepted (33.3%)"
@@ -153,13 +171,14 @@ class CrossRuntime(unittest.TestCase):
         x = dict(hash="h", tokens=3, complete=True, validation=None, total_s=3.,
                  client_tps=5., ttft_s=.2, prompt=8, cached=0)
         self.assertEqual(bench.comparison([x], [x])["matched_complete_time_ratio"], 1.)
+        self.assertEqual(bench.comparison([x], [dict(x, client_tps=10.)])["decode_ms_saved_per_token"], [100.])
         for k, v in (("hash","z"), ("complete",False), ("validation",False),
                      ("prompt",9), ("cached",2), ("tokens",5)):
             entry = bench.comparison([x], [dict(x, **{k:v})])
             self.assertIsNone(entry["matched_complete_time_ratio"])
             self.assertEqual(entry["time_ratio"], [1.])
 
-    def campaign(self, mode, pressure=False):
+    def campaign(self, mode, pressure=False, profiles=bench.PROFILES):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -170,7 +189,7 @@ class CrossRuntime(unittest.TestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         args = SimpleNamespace(model=exe, build_dir=root, out=root/"out", port=port,
-                               mode=mode, profiles=bench.PROFILES, rounds=2)
+                               mode=mode, profiles=profiles, rounds=2)
         names = bench.PROFILES[:3]
         build = {"paths":dict.fromkeys(names,str(exe)), "sha256":dict.fromkeys(names,engine.digest(exe))}
         def host():
@@ -193,21 +212,42 @@ class CrossRuntime(unittest.TestCase):
 
     def test_http(self):
         data = self.campaign("screen")
-        self.assertEqual(len(data["runs"]),16)
-        self.assertEqual(sum(len(x["results"]) for x in data["runs"]),64)
+        self.assertEqual(len(data["runs"]),20)
+        self.assertEqual(sum(len(x["results"]) for x in data["runs"]),80)
         self.assertTrue(all(x["status"] == "complete" for x in data["runs"]))
         block = data["workloads"]["json-structured"]["paired"]
         self.assertIsNone(block["native_on/llama_on"]["matched_complete_time_ratio"])
         self.assertIn("native_on/native_off", block)
         self.assertIn("native_on/dwarfstar_on", block)
 
+    def test_streaming_pair(self):
+        data = self.campaign("screen", profiles=("dwarfstar_static2","static2"))
+        self.assertEqual(sum(len(x["results"]) for x in data["runs"]),32)
+        self.assertEqual(data["schedule"][0], data["schedule"][1][::-1])
+        for row in data["runs"]:
+            self.assertEqual(row["backend"]["cache_experts"], 701)
+            upstream = row["name"].startswith("dwarfstar_")
+            self.assertEqual(row["mtp"]["scope"] == "session_including_warmup", upstream)
+            self.assertEqual("worker_audit" in row["mtp"], not upstream)
+            for result in row["results"].values():
+                self.assertEqual("moe_decode" in result, not upstream)
+                self.assertEqual("mtp" in result, not upstream)
+                if not upstream:
+                    self.assertEqual(result["moe_decode"]["pread_bytes"], 1000)
+                    self.assertNotIn("req_id", result)
+        self.assertIn("Expert slots", bench.markdown(data))
+        for block in data["workloads"].values():
+            self.assertEqual(set(block["paired"]), {
+                "static2_on/static2_off", "dwarfstar_static2_on/dwarfstar_static2_off",
+                "static2_on/dwarfstar_static2_on", "static2_off/dwarfstar_static2_off"})
+
     def test_probe(self):
         data = self.campaign("probe")
-        self.assertEqual(len(data["runs"]),8)
+        self.assertEqual(len(data["runs"]),10)
         self.assertNotIn("workloads", data)
 
     def test_pressure_stop(self):
-        data = self.campaign("probe", pressure=True)
+        data = self.campaign("probe", pressure=True, profiles=("dwarfstar_static2","static2"))
         self.assertEqual(data["status"], "stopped")
         self.assertEqual(len(data["runs"]), 1)
         self.assertIn(2, data["runs"][0]["memory"]["pressure_levels"])
