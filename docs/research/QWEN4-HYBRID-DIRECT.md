@@ -135,3 +135,46 @@ usare la selezione dei layer basata sui miss con meno byte diretti.
 
 La riga `ds4: memory: ... planned` ora include `+ direct layers` (prima
 riportava 7,86 GiB anche con layer diretti).
+
+## Conferma a quattro giri (2026-12-27, `c6a9137`)
+
+`screen --rounds 4 --profiles static2 hybrid4 hybrid8`. Giri 1–3 completi
+(18 configurazioni, 72 richieste, pressione 1). Il giro 4 si è fermato dopo
+`static2_off` con un singolo campione a pressione 2 durante `hybrid8_on`
+(prima richiesta), mentre sull'host erano attive altre applicazioni utente
+(Chrome, IDE, language server, ~5 GB). Swap sceso durante la campagna
+(3,44 → 2,96 GiB). Il summary del runner non contiene mediane perché lo stato
+è `stopped`; le mediane seguenti sono calcolate da `report.json` sui giri 1–3.
+Hash del testo identico tra i tre profili per ogni carico e modalità in tutte
+le 76 richieste completate.
+
+Mediane client tok/s, giri 1–3 (chat / coding / prosa / JSON):
+
+| Config | Chat | Coding | Prosa | JSON |
+|---|---:|---:|---:|---:|
+| static2 off | 13,86 | 11,97 | 10,57 | 11,50 |
+| static2 on | 13,00 | 16,58 | 14,06 | 14,91 |
+| hybrid4 off | 15,30 | 15,33 | 14,34 | 15,95 |
+| hybrid4 on | 16,34 | 19,34 | 16,46 | 18,27 |
+| hybrid8 off | 18,37 | 15,12 | 15,73 | 16,60 |
+| hybrid8 on | **19,65** | **20,41** | **18,01** | **21,71** |
+
+Rapporti accoppiati per giro, mediana [min–max]:
+
+| Coppia | Chat | Coding | Prosa | JSON |
+|---|---|---|---|---|
+| hybrid4_on / static2_on | 1,24 [1,06–1,45] | 1,33 [0,99–1,38] | 1,14 [1,14–1,17] | 1,22 [1,07–1,35] |
+| hybrid8_on / static2_on | 1,51 [0,98–1,77] | 1,26 [1,00–1,41] | 1,18 [1,12–1,38] | 1,46 [1,26–1,58] |
+| hybrid4_off / static2_off | 1,15 [0,89–1,30] | 1,28 [1,17–1,31] | 1,36 [1,01–1,64] | 1,36 [1,13–1,65] |
+| hybrid8_off / static2_off | 1,33 [1,00–1,56] | 1,19 [1,13–1,32] | 1,56 [1,17–1,58] | 1,45 [0,94–1,72] |
+| hybrid8_on / hybrid4_on | 1,22 [0,79–1,42] | 1,01 [0,91–1,06] | 1,03 [0,98–1,18] | 1,18 [1,08–1,29] |
+
+**Decisione.** Hybrid Direct migliora tutti i carichi rispetto a `static2`,
+MTP off e on, con testo identico e costo di +1,69 GiB (N=4) o +3,38 GiB (N=8)
+di memoria wired. hybrid8 è la configurazione migliore misurata (MTP on
+18–22 tok/s); rispetto a hybrid4 guadagna su chat e JSON ma non su coding e
+prosa. N=12 non è ammissibile a pressione 1 su questo host. Resta
+esplorativo: non qualificato, host non dedicato, wired non campionato dal
+runner HTTP. Prossimi passi: (1) selezione dei layer basata sui miss a
+parità di byte (calibrazione su prompt separati), (2) campionamento del
+wired nel runner, (3) riduzione del drain per layer nel percorso streamed.

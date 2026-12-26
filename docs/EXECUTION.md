@@ -271,6 +271,17 @@ cycle of CPU work with the GPU idle; costliest layers L14, L18, L13, L39, L22, L
 Not qualification. Next: four-round confirmation incl. `hybrid12`, then miss-aware layer
 selection on held-out calibration prompts. [Details](research/QWEN4-HYBRID-DIRECT.md).
 
+**KN-17/19/22 hybrid direct four-round confirmation (exploratory, 2026-12-27, `c6a9137`):**
+Rounds 1–3 complete (`18` arms, `72` requests, pressure 1, identical text across profiles);
+round 4 stopped on a single pressure-2 sample at `hybrid8_on` with user apps active.
+Medians rounds 1–3, MTP on (chat/code/prose/JSON): `static2` `13.00/16.58/14.06/14.91`,
+`hybrid4` `16.34/19.34/16.46/18.27`, `hybrid8` `19.65/20.41/18.01/21.71 tok/s`; per-round
+paired `hybrid8_on/static2_on` medians `1.51/1.26/1.18/1.46`. MTP off also improves
+(`1.19–1.56x`). `hybrid12` (+5.06 GiB wired) stopped at pressure 2 in probe warmup: not
+admissible on this host. Planned-memory log now includes direct bytes. Next ready (offline):
+miss-aware layer set at equal bytes with held-out calibration prompts; wired sampling in the
+runner. [Details](research/QWEN4-HYBRID-DIRECT.md).
+
 **Prior exploratory cross-runtime findings (2026-12-26, `3956785`, NOT qualification):**
 With `warning_override_exploratory` (level 2 allowed, level 4 still aborts),
 `probe` completed `8/8` (`native_on 41.53`, `dwarfstar_on 39.97`, `llama_on 31.96`,
