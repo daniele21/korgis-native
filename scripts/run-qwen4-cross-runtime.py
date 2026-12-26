@@ -29,7 +29,8 @@ DEFAULT_MODEL = Path.home() / "Personal/ds4-qwen4/gguf/Qwen4-35B-A3B-Q4_K-Routed
 RESULTS = Path.home() / "Personal/korgis-native-results"
 BUDGET = {"chat-it-short": 128, "code-long-greedy": 512,
           "prose-it-greedy": 384, "json-structured": 256}
-PROFILES = ("llama", "dwarfstar", "native", "static2")
+PROFILES = ("llama", "dwarfstar", "native", "static2", "dwarfstar_static2")
+STREAMED = {"static2": "native", "dwarfstar_static2": "dwarfstar"}
 DRAFT_LOG = re.compile(r"draft acceptance\s*=.*?\(\s*(\d+) accepted\s*/\s*(\d+) generated\)")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -160,16 +161,18 @@ def server_config(name, exe, model, port):
         if on:
             flags += ["--spec-draft-n-max", "2"]
     else:
-        if profile == "static2":
+        if profile in STREAMED:
             flags = engine.profile_flags(model)
-            for k, v in engine.profile_env().items():
-                if k.startswith("DS4_"):
-                    env[k] = v
+            if profile == "static2":
+                env.update({k: v for k, v in engine.profile_env().items() if k.startswith("DS4_")})
+            else:
+                # Upstream defaults to nine. Match the cap without injecting KN controls.
+                env[engine.THREADS] = str(engine.PROFILE["workers"]["count"])
         else:
             flags = ["--metal", "-m", str(model), "--prefill-chunk", "128"]
         # Explicitly equal across both placement policies. Auto would change with streaming.
         env["DS4_QWEN4_MTP_PREFILL"] = "off"
-        if profile != "dwarfstar":
+        if profile in ("native", "static2"):
             env["DS4_KN_REQ_TELEMETRY"] = "1"
         flags += ["--ctx", "4096", *http.mtp.mtp_flags("server", on)]
     return [str(exe), *flags, "--host", "127.0.0.1", "--port", str(port)], env
@@ -248,10 +251,13 @@ def check_server(name, raw):
     if "Metal device" not in raw:
         raise RuntimeError("missing Metal device evidence")
     plans = base.parse_cache_plans(raw)
-    if profile == "static2":
-        if not plans or plans[-1]["cache_experts"] != 701:
-            raise RuntimeError("effective static2 capacity mismatch")
-        return plans[-1]
+    if profile in STREAMED:
+        expected = engine.PROFILE["cache"]["effective_experts"]
+        if not plans or any(p["cache_experts"] != expected for p in plans):
+            raise RuntimeError(f"effective {profile} capacity mismatch, expected {expected} slots")
+        return dict(plans[-1], expert_path="streaming",
+                    requested_pread_threads=engine.PROFILE["workers"]["count"],
+                    vision_encoder_logged="Qwen4 built-in vision encoder" in raw)
     if plans or "Qwen SSD:" in raw:
         raise RuntimeError("unexpected SSD streaming in resident arm")
     return {"expert_path": "resident"}
@@ -266,7 +272,7 @@ def audit(name, raw, results, warm):
         observed = sum(x["drafted"] for x in counts)
         evidence = dict(scope="measured_requests", drafted=observed,
                         accepted=sum(x["accepted"] for x in counts))
-    elif profile == "dwarfstar":
+    elif profile in ("dwarfstar", "dwarfstar_static2"):
         parsed = http.mtp.parse_mtp_telemetry(raw)
         if parsed["malformed_lines"]:
             raise RuntimeError("invalid upstream MTP summary")
@@ -291,7 +297,7 @@ def audit(name, raw, results, warm):
 def run_arm(args, arm, report, identity, guard, initial):
     name = arm["name"]
     profile = name.rsplit("_", 1)[0]
-    source = "native" if profile == "static2" else profile
+    source = STREAMED.get(profile, profile)
     build = report["build"]
     exe = Path(build["paths"][source])
     if engine.digest(exe) != build["sha256"][source]:
@@ -398,6 +404,9 @@ def comparison(a, b):
                and all(x["complete"] and x["validation"] is not False for x in a + b))
     return dict(same_text=same_text, same_input_counts=same_input_counts,
                 client_tps_ratio=ratios("client_tps"), time_ratio=ratios("total_s"),
+                decode_ms_saved_per_token=[
+                    1000/x["client_tps"] - 1000/y["client_tps"]
+                    if x["client_tps"] and y["client_tps"] else None for x, y in pairs],
                 ttft_ratio=ratios("ttft_s"),
                 matched_complete_time_ratio=median(ratios("total_s")) if matched else None)
 
@@ -415,6 +424,12 @@ def summarize(report):
                                          "startup_s", "rss_peak_mib", "memory", "vm_delta")}
         entry["results"] = {k: {field: value for field, value in x.items() if field != "metrics"}
                             for k, x in arm.get("results", {}).items()}
+        for key, x in arm.get("results", {}).items():
+            if "metrics" in x:
+                # Only expose numeric counters. Upstream has no KN per-request telemetry.
+                for section in ("mtp", "moe_decode"):
+                    entry["results"][key][section] = {
+                        k: v for k, v in x["metrics"][section].items() if type(v) in (int, float)}
         summary["runs"].append(entry)
     if report["mode"] != "screen" or report["status"] != "screen_complete_review_required":
         return summary
@@ -436,10 +451,10 @@ def summarize(report):
             if not metrics[name]["repeat_text"]:
                 summary["warnings"].append(f"{key} / {name} changed text across rounds")
             controls = ["llama_off", "llama_" + state, profile + "_off"]
-            if profile in ("native", "static2"):
+            if profile in ("native", "static2", "dwarfstar_static2"):
                 controls.append("dwarfstar_" + state)
             if profile == "static2":
-                controls.append("native_" + state)
+                controls.extend(["native_" + state, "dwarfstar_static2_" + state])
             for control in dict.fromkeys(controls):
                 if control in by_arm and control != name:
                     comparisons[f"{name}/{control}"] = comparison(by_arm[control], values)
@@ -460,16 +475,26 @@ def markdown(data):
         delta = (peak-start)/2**20 if peak is not None and start is not None else None
         lines.append(f"| {row['round']} | {row['name']} | {fmt(row['startup_s'])} | "
                      f"{fmt(row['rss_peak_mib'])} | {mem.get('pressure_levels')} | {fmt(delta)} |")
+    streamed = [r for r in data["runs"] if (r.get("backend") or {}).get("expert_path") == "streaming"]
+    if streamed:
+        lines += ["", "| Round | Configuration | Expert slots | Staging GiB | Cache GiB | Requested pread threads | Vision logged |",
+                  "|---|---|---:|---:|---:|---:|---|"]
+        for row in streamed:
+            p = row["backend"]
+            lines.append(f"| {row['round']} | {row['name']} | {p['cache_experts']} | "
+                         f"{p['staging_gib']} | {p['cache_gib']} | {p['requested_pread_threads']} | "
+                         f"{p['vision_encoder_logged']} |")
     for key, block in data.get("workloads", {}).items():
         lines.extend(["", "## " + key, "", "| Configuration | Client tok/s | Visible TTFT s | Total s | Complete |",
                       "|---|---:|---:|---:|---:|"])
         for name, m in block["medians"].items():
             lines.append(f"| {name} | {fmt(m['client_tps'])} | {fmt(m['ttft_s'])} | "
                          f"{fmt(m['total_s'])} | {m['finished']}/{len(data['schedule'])} |")
-        lines.extend(["", "| Candidate / reference | Decode ratio | Time ratio | Matched complete time ratio |",
-                      "|---|---:|---:|---:|"])
+        lines.extend(["", "| Candidate / reference | Decode ratio | Decode ms saved/token | Time ratio | Matched complete time ratio |",
+                      "|---|---:|---:|---:|---:|"])
         for pair, m in block["paired"].items():
             lines.append(f"| {pair} | {fmt(median(m['client_tps_ratio']))} | "
+                         f"{fmt(median(m['decode_ms_saved_per_token']))} | "
                          f"{fmt(median(m['time_ratio']))} | {fmt(m['matched_complete_time_ratio'])} |")
     if data["warnings"]:
         lines += ["", "## Review", ""] + ["- " + w for w in data["warnings"]]
