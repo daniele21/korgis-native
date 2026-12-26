@@ -13568,6 +13568,133 @@ static void *decode_worker_main(void *arg) {
  * shorter than the full prompt, we prefill to that boundary, store it, and
  * immediately continue to the real prompt.  The live graph therefore always
  * moves forward. */
+static bool server_req_telemetry_enabled(void) {
+    const char *env = getenv("DS4_KN_REQ_TELEMETRY");
+    return env && env[0] && strcmp(env, "0") != 0;
+}
+
+static uint64_t kn_sat_sub_u64(uint64_t end, uint64_t start) {
+    return end >= start ? (end - start) : 0u;
+}
+
+static double kn_nonneg_sub_f64(double end, double start) {
+    const double d = end - start;
+    return d >= 0.0 ? d : 0.0;
+}
+
+static ds4_qwen4_mtp_stats kn_mtp_stats_delta(const ds4_qwen4_mtp_stats *end,
+                                              const ds4_qwen4_mtp_stats *start) {
+    ds4_qwen4_mtp_stats d = {0};
+    if (!end || !start) return d;
+    d.verify_cycles = kn_sat_sub_u64(end->verify_cycles, start->verify_cycles);
+    d.plain_cycles = kn_sat_sub_u64(end->plain_cycles, start->plain_cycles);
+    d.depth2_cycles = kn_sat_sub_u64(end->depth2_cycles, start->depth2_cycles);
+    d.depth3_cycles = kn_sat_sub_u64(end->depth3_cycles, start->depth3_cycles);
+    d.first_proposed = kn_sat_sub_u64(end->first_proposed, start->first_proposed);
+    d.first_accepted = kn_sat_sub_u64(end->first_accepted, start->first_accepted);
+    d.second_proposed = kn_sat_sub_u64(end->second_proposed, start->second_proposed);
+    d.second_accepted = kn_sat_sub_u64(end->second_accepted, start->second_accepted);
+    d.emitted_tokens = kn_sat_sub_u64(end->emitted_tokens, start->emitted_tokens);
+    d.draft_vocab_reduced = kn_sat_sub_u64(end->draft_vocab_reduced, start->draft_vocab_reduced);
+    d.draft_vocab_full = kn_sat_sub_u64(end->draft_vocab_full, start->draft_vocab_full);
+    d.draft_ms = kn_nonneg_sub_f64(end->draft_ms, start->draft_ms);
+    d.verify_ms = kn_nonneg_sub_f64(end->verify_ms, start->verify_ms);
+    d.snapshot_save_ms = kn_nonneg_sub_f64(end->snapshot_save_ms, start->snapshot_save_ms);
+    d.rollback_ms = kn_nonneg_sub_f64(end->rollback_ms, start->rollback_ms);
+    d.replay_ms = kn_nonneg_sub_f64(end->replay_ms, start->replay_ms);
+    d.extra_graph_bytes = end->extra_graph_bytes;
+    return d;
+}
+
+static ds4_stream_expert_stats kn_moe_stats_delta(const ds4_stream_expert_stats *end,
+                                                  const ds4_stream_expert_stats *start) {
+    ds4_stream_expert_stats d = {0};
+    if (!end || !start) return d;
+    d.layer_visits = kn_sat_sub_u64(end->layer_visits, start->layer_visits);
+    d.total_selections = kn_sat_sub_u64(end->total_selections, start->total_selections);
+    d.unique_experts = kn_sat_sub_u64(end->unique_experts, start->unique_experts);
+    d.hits = kn_sat_sub_u64(end->hits, start->hits);
+    d.extra_batch_hits = kn_sat_sub_u64(end->extra_batch_hits, start->extra_batch_hits);
+    d.misses = kn_sat_sub_u64(end->misses, start->misses);
+    d.evictions = kn_sat_sub_u64(end->evictions, start->evictions);
+    d.overflow_views = kn_sat_sub_u64(end->overflow_views, start->overflow_views);
+    d.pread_bytes = kn_sat_sub_u64(end->pread_bytes, start->pread_bytes);
+    d.pread_ms = kn_nonneg_sub_f64(end->pread_ms, start->pread_ms);
+    d.resident_entries = end->resident_entries;
+    d.cache_budget = end->cache_budget;
+    return d;
+}
+
+static int kn_format_req_metrics_json(char *buf, size_t cap,
+                                      const char *req_id,
+                                      const char *finish,
+                                      int prompt_tokens,
+                                      int cached_tokens,
+                                      int completion_tokens,
+                                      int reasoning_tokens,
+                                      double prompt_ms,
+                                      double predicted_ms,
+                                      const ds4_qwen4_mtp_stats *mtp,
+                                      const ds4_stream_expert_stats *moe_prefill,
+                                      const ds4_stream_expert_stats *moe_decode) {
+    if (!buf || cap == 0 || !mtp || !moe_prefill || !moe_decode) return -1;
+    return snprintf(
+        buf, cap,
+        "kn-req-metrics {\"req_id\":\"%s\",\"finish\":\"%s\","
+        "\"prompt_tokens\":%d,\"cached_tokens\":%d,\"completion_tokens\":%d,\"reasoning_tokens\":%d,"
+        "\"prompt_ms\":%.3f,\"predicted_ms\":%.3f,"
+        "\"mtp\":{\"verify_cycles\":%llu,\"plain_cycles\":%llu,\"depth2_cycles\":%llu,\"depth3_cycles\":%llu,"
+        "\"first_proposed\":%llu,\"first_accepted\":%llu,\"second_proposed\":%llu,\"second_accepted\":%llu,"
+        "\"emitted_tokens\":%llu,\"draft_vocab_reduced\":%llu,\"draft_vocab_full\":%llu,"
+        "\"draft_ms\":%.3f,\"verify_ms\":%.3f,\"snapshot_save_ms\":%.3f,\"rollback_ms\":%.3f,\"replay_ms\":%.3f,\"extra_graph_bytes\":%llu},"
+        "\"moe_prefill\":{\"layer_visits\":%llu,\"total_selections\":%llu,\"unique_experts\":%llu,"
+        "\"hits\":%llu,\"extra_batch_hits\":%llu,\"misses\":%llu,\"evictions\":%llu,"
+        "\"overflow_views\":%llu,\"pread_bytes\":%llu,\"pread_ms\":%.3f},"
+        "\"moe_decode\":{\"layer_visits\":%llu,\"total_selections\":%llu,\"unique_experts\":%llu,"
+        "\"hits\":%llu,\"extra_batch_hits\":%llu,\"misses\":%llu,\"evictions\":%llu,"
+        "\"overflow_views\":%llu,\"pread_bytes\":%llu,\"pread_ms\":%.3f,"
+        "\"resident_entries\":%u,\"cache_budget\":%u}}",
+        req_id ? req_id : "",
+        finish ? finish : "",
+        prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens,
+        prompt_ms, predicted_ms,
+        (unsigned long long)mtp->verify_cycles,
+        (unsigned long long)mtp->plain_cycles,
+        (unsigned long long)mtp->depth2_cycles,
+        (unsigned long long)mtp->depth3_cycles,
+        (unsigned long long)mtp->first_proposed,
+        (unsigned long long)mtp->first_accepted,
+        (unsigned long long)mtp->second_proposed,
+        (unsigned long long)mtp->second_accepted,
+        (unsigned long long)mtp->emitted_tokens,
+        (unsigned long long)mtp->draft_vocab_reduced,
+        (unsigned long long)mtp->draft_vocab_full,
+        mtp->draft_ms, mtp->verify_ms, mtp->snapshot_save_ms, mtp->rollback_ms, mtp->replay_ms,
+        (unsigned long long)mtp->extra_graph_bytes,
+        (unsigned long long)moe_prefill->layer_visits,
+        (unsigned long long)moe_prefill->total_selections,
+        (unsigned long long)moe_prefill->unique_experts,
+        (unsigned long long)moe_prefill->hits,
+        (unsigned long long)moe_prefill->extra_batch_hits,
+        (unsigned long long)moe_prefill->misses,
+        (unsigned long long)moe_prefill->evictions,
+        (unsigned long long)moe_prefill->overflow_views,
+        (unsigned long long)moe_prefill->pread_bytes,
+        moe_prefill->pread_ms,
+        (unsigned long long)moe_decode->layer_visits,
+        (unsigned long long)moe_decode->total_selections,
+        (unsigned long long)moe_decode->unique_experts,
+        (unsigned long long)moe_decode->hits,
+        (unsigned long long)moe_decode->extra_batch_hits,
+        (unsigned long long)moe_decode->misses,
+        (unsigned long long)moe_decode->evictions,
+        (unsigned long long)moe_decode->overflow_views,
+        (unsigned long long)moe_decode->pread_bytes,
+        moe_decode->pread_ms,
+        moe_decode->resident_entries,
+        moe_decode->cache_budget);
+}
+
 static void generate_job_inner(server *s, server_slot *slot, job *j) {
     char err[160];
     err[0] = '\0';
@@ -13804,6 +13931,14 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
     j->req.cache_read_tokens = cached;
     j->req.cache_write_tokens = prompt_tokens > cached ? prompt_tokens - cached : 0;
 
+    const bool req_tel = server_req_telemetry_enabled();
+    ds4_qwen4_mtp_stats mtp_start = {0}, mtp_after_prefill = {0};
+    ds4_stream_expert_stats moe_start = {0}, moe_after_prefill = {0};
+    if (req_tel) {
+        ds4_session_qwen4_mtp_stats(slot->session, &mtp_start);
+        ds4_engine_stream_expert_stats(s->engine, &moe_start);
+    }
+
     const double t0 = now_sec();
     uint64_t trace_id = trace_begin(s, j, cached, prompt_tokens, &cache_diag,
                                     cache_source, disk_cached, disk_cache_path);
@@ -13982,6 +14117,10 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
                req_flags,
                now_sec() - t0);
     const double prefill_end = now_sec();
+    if (req_tel) {
+        ds4_session_qwen4_mtp_stats(slot->session, &mtp_after_prefill);
+        ds4_engine_stream_expert_stats(s->engine, &moe_after_prefill);
+    }
     if (cold_store_len == prompt_for_sync->len) {
         if (!multimodal && kv_cache_store_live_prefix(s, slot, prompt_for_sync,
                                        cold_store_len, "cold")) {
@@ -14738,6 +14877,26 @@ decode_again:
         j->req.timings_prompt_ms = (prefill_end - t0) * 1000.0;
         j->req.timings_predicted_ms = predicted_elapsed * 1000.0;
         j->req.reasoning_tokens = reasoning_completion;
+    }
+    if (req_tel) {
+        ds4_qwen4_mtp_stats mtp_end = {0};
+        ds4_stream_expert_stats moe_end = {0};
+        ds4_session_qwen4_mtp_stats(slot->session, &mtp_end);
+        ds4_engine_stream_expert_stats(s->engine, &moe_end);
+        const ds4_qwen4_mtp_stats mtp_d = kn_mtp_stats_delta(&mtp_end, &mtp_after_prefill);
+        const ds4_stream_expert_stats moe_pre_d = kn_moe_stats_delta(&moe_after_prefill, &moe_start);
+        const ds4_stream_expert_stats moe_dec_d = kn_moe_stats_delta(&moe_end, &moe_after_prefill);
+        char metrics_buf[2048];
+        const int n = kn_format_req_metrics_json(
+            metrics_buf, sizeof(metrics_buf),
+            id, final_finish,
+            prompt_tokens, j->req.timings_cached_n, completion, reasoning_completion,
+            j->req.timings_prompt_ms, j->req.timings_predicted_ms,
+            &mtp_d, &moe_pre_d, &moe_dec_d);
+        if (n > 0 && (size_t)n < sizeof(metrics_buf)) {
+            server_log(DS4_LOG_GENERATION, "%s", metrics_buf);
+        }
+        (void)mtp_start;
     }
     trace_finish(s, trace_id, &j->req, final_finish, completion,
                  saw_tool_start, saw_tool_end,
@@ -22665,6 +22824,111 @@ static void test_kv_cache_eviction_decayed_hits_tie_break_by_age(void) {
     rmdir(dir);
 }
 
+static void test_kn_req_metrics_deltas_and_json_format(void) {
+    ds4_qwen4_mtp_stats m0 = {0}, m1 = {0};
+    m0.verify_cycles = 10;
+    m0.first_proposed = 10;
+    m0.first_accepted = 6;
+    m0.emitted_tokens = 16;
+    m0.draft_vocab_reduced = 8;
+    m0.draft_vocab_full = 2;
+    m0.draft_ms = 100.0;
+    m0.verify_ms = 500.0;
+    m0.snapshot_save_ms = 3.0;
+    m0.rollback_ms = 2.0;
+    m0.replay_ms = 10.0;
+    m1 = m0;
+    m1.verify_cycles = 25;
+    m1.plain_cycles = 1;
+    m1.depth2_cycles = 12;
+    m1.depth3_cycles = 3;
+    m1.first_proposed = 25;
+    m1.first_accepted = 18;
+    m1.second_proposed = 3;
+    m1.second_accepted = 2;
+    m1.emitted_tokens = 45;
+    m1.draft_vocab_reduced = 20;
+    m1.draft_vocab_full = 6;
+    m1.draft_ms = 250.5;
+    m1.verify_ms = 1200.25;
+    m1.snapshot_save_ms = 7.25;
+    m1.rollback_ms = 4.5;
+    m1.replay_ms = 22.75;
+    m1.extra_graph_bytes = 70778880;
+    const ds4_qwen4_mtp_stats md = kn_mtp_stats_delta(&m1, &m0);
+    TEST_ASSERT(md.verify_cycles == 15);
+    TEST_ASSERT(md.plain_cycles == 1);
+    TEST_ASSERT(md.depth2_cycles == 12);
+    TEST_ASSERT(md.depth3_cycles == 3);
+    TEST_ASSERT(md.first_proposed == 15);
+    TEST_ASSERT(md.first_accepted == 12);
+    TEST_ASSERT(md.second_proposed == 3);
+    TEST_ASSERT(md.second_accepted == 2);
+    TEST_ASSERT(md.emitted_tokens == 29);
+    TEST_ASSERT(md.draft_vocab_reduced == 12);
+    TEST_ASSERT(md.draft_vocab_full == 4);
+    TEST_ASSERT(md.snapshot_save_ms == 4.25);
+    TEST_ASSERT(md.rollback_ms == 2.5);
+    TEST_ASSERT(md.replay_ms == 12.75);
+    TEST_ASSERT(md.extra_graph_bytes == 70778880);
+
+    ds4_stream_expert_stats s0 = {0}, s1 = {0}, s2 = {0};
+    s1.layer_visits = 40;
+    s1.total_selections = 640;
+    s1.unique_experts = 480;
+    s1.hits = 400;
+    s1.extra_batch_hits = 160;
+    s1.misses = 240;
+    s1.evictions = 10;
+    s1.overflow_views = 2;
+    s1.pread_bytes = 424673280;
+    s1.pread_ms = 150.0;
+    s1.resident_entries = 701;
+    s1.cache_budget = 701;
+
+    s2 = s1;
+    s2.layer_visits = 440;
+    s2.total_selections = 7040;
+    s2.unique_experts = 5280;
+    s2.hits = 5400;
+    s2.extra_batch_hits = 1920;
+    s2.misses = 1640;
+    s2.evictions = 110;
+    s2.overflow_views = 2;
+    s2.pread_bytes = 2900000000ULL;
+    s2.pread_ms = 950.5;
+    s2.resident_entries = 701;
+    s2.cache_budget = 701;
+
+    const ds4_stream_expert_stats pre = kn_moe_stats_delta(&s1, &s0);
+    const ds4_stream_expert_stats dec = kn_moe_stats_delta(&s2, &s1);
+    TEST_ASSERT(pre.layer_visits == 40);
+    TEST_ASSERT(dec.layer_visits == 400);
+    TEST_ASSERT(dec.hits == 5000);
+    TEST_ASSERT(dec.extra_batch_hits == 1760);
+    TEST_ASSERT(dec.misses == 1400);
+    TEST_ASSERT(dec.unique_experts == 4800);
+    TEST_ASSERT(dec.resident_entries == 701);
+
+    /* Saturating subtraction prevents underflow on reset. */
+    const ds4_stream_expert_stats rev = kn_moe_stats_delta(&s0, &s1);
+    TEST_ASSERT(rev.layer_visits == 0 && rev.pread_bytes == 0 && rev.pread_ms == 0.0);
+
+    char out[2048];
+    const int n = kn_format_req_metrics_json(
+        out, sizeof(out), "chatcmpl-test", "stop",
+        128, 32, 64, 16, 420.5, 3100.25, &md, &pre, &dec);
+    TEST_ASSERT(n > 0 && (size_t)n < sizeof(out));
+    TEST_ASSERT(strncmp(out, "kn-req-metrics {\"req_id\":\"chatcmpl-test\",", 41) == 0);
+    TEST_ASSERT(strstr(out, "\"extra_batch_hits\":1760") != NULL);
+    TEST_ASSERT(strstr(out, "\"second_accepted\":2") != NULL);
+    TEST_ASSERT(strstr(out, "\"snapshot_save_ms\":4.250") != NULL);
+    TEST_ASSERT(strstr(out, "\"rollback_ms\":2.500") != NULL);
+    TEST_ASSERT(strstr(out, "\"replay_ms\":12.750") != NULL);
+    TEST_ASSERT(strstr(out, "\"cache_budget\":701") != NULL);
+    server_log(DS4_LOG_GENERATION, "%s", out);
+}
+
 static void test_kv_cache_eviction_keeps_aligned_continued_frontiers(void) {
     char tmpl[] = "/tmp/ds4-kv-live-prefix-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -23576,6 +23840,7 @@ static void ds4_server_unit_tests_run(void) {
     test_kv_cache_eviction_score_decays_stale_hits();
     test_kv_cache_eviction_decayed_hits_tie_break_by_age();
     test_kv_cache_eviction_keeps_aligned_continued_frontiers();
+    test_kn_req_metrics_deltas_and_json_format();
 }
 
 #ifndef DS4_SERVER_TEST_NO_MAIN

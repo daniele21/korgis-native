@@ -636,6 +636,41 @@ bool ds4_engine_has_output_head(ds4_engine *e);
 bool ds4_engine_has_mtp(ds4_engine *e);
 int ds4_engine_mtp_draft_tokens(ds4_engine *e);
 bool ds4_engine_mtp_exact_sampling(ds4_engine *e);
+typedef struct {
+    uint64_t verify_cycles;
+    uint64_t plain_cycles;
+    uint64_t depth2_cycles;
+    uint64_t depth3_cycles;
+    uint64_t first_proposed;
+    uint64_t first_accepted;
+    uint64_t second_proposed;
+    uint64_t second_accepted;
+    uint64_t emitted_tokens;
+    uint64_t draft_vocab_reduced;
+    uint64_t draft_vocab_full;
+    double draft_ms;
+    double verify_ms;
+    double snapshot_save_ms;
+    double rollback_ms;
+    double replay_ms;
+    uint64_t extra_graph_bytes;
+} ds4_qwen4_mtp_stats;
+void ds4_session_qwen4_mtp_stats(ds4_session *s, ds4_qwen4_mtp_stats *out);
+typedef struct {
+    uint64_t layer_visits;
+    uint64_t total_selections;
+    uint64_t unique_experts;
+    uint64_t hits;
+    uint64_t extra_batch_hits;
+    uint64_t misses;
+    uint64_t evictions;
+    uint64_t overflow_views;
+    uint64_t pread_bytes;
+    double pread_ms;
+    uint32_t resident_entries;
+    uint32_t cache_budget;
+} ds4_stream_expert_stats;
+void ds4_engine_stream_expert_stats(ds4_engine *e, ds4_stream_expert_stats *out);
 const ds4_tokens *ds4_session_tokens(ds4_session *s);
 
 /* Low-level graph slice entry points used by distributed inference.  The
