@@ -203,3 +203,14 @@ Documentation owner · coordinator on `docs/m6-cross-runtime-priorities`, review
 Do not dispatch inference while another MCB/server job occupies the Mac. Use existing guarded launchers, unique manifests and exact binary identity; a forced warning-override campaign cannot close strict qualification. No new experiments have been implemented or executed by the plan itself.
 
 Consolidation review checks (Linux, model-free): ten native source manifest hashes verified, cache-policy C fixture passed, engine/HTTP/phase/regression/warm/P0 runner self-tests passed, Python syntax checks passed, C core syntax with and without DS4_NO_GPU passed, local documentation links/anchors and nine SVGs validated. No native Metal compilation, physical Mac test or new MCB run; no formal gate closed. Existing static2 source and profiles unchanged; no new CI workflows.
+
+## Cross-runtime HTTP benchmark on M6 (2026-12-26)
+
+KN-06/07/21/22 exploratory lane · ACTIVE · owner: benchmark coordinator on
+`experiment/qwen4-m6-cross-runtime`, base `f4c39fd4d3078f526fdddeecca50b3d494cad833`.
+Scope: standalone local runner, fixtures and runbook. No change to inference,
+static2 defaults or the frozen DwarfStar baseline. Test whether resident experts
+reduce the measured gap vs llama.cpp on matched greedy HTTP workloads, with
+and without verified MTP. Compare current upstream separately. Exit requires
+identified binaries, no hidden fallback, memory admission, paired evidence
+and separate review of truncation and output differences. Physical runs pending.
