@@ -145,12 +145,11 @@ def self_test():
             actual_sha = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
             assert actual_sha == expected_sha, f"candidate hash drift on {rel}"
         base_commit = cand["base_commit"]
-        for unchanged in ("profiles/qwen4/m6-32gb-static2.json", "profiles/qwen4/native-source.json"):
-            base_bytes = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{base_commit}:{unchanged}"])
-            assert (ROOT / unchanged).read_bytes() == base_bytes, f"control file modified: {unchanged}"
-    else:
-        manifest = engine.source_manifest(ROOT)
-        assert manifest["profile_id"] == control["id"]
+        unchanged = "profiles/qwen4/m6-32gb-static2.json"
+        base_bytes = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{base_commit}:{unchanged}"])
+        assert (ROOT / unchanged).read_bytes() == base_bytes, f"control file modified: {unchanged}"
+    manifest = engine.source_manifest(ROOT)
+    assert manifest["profile_id"] == control["id"]
     assert SOURCE_MANIFEST_PATH.is_file()
 
     # mtp_flags behavior

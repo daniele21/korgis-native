@@ -185,14 +185,14 @@ Integration lane `integration/qwen4-main-consolidation`: latest phase-policy bas
 
 | Lane | KN association | State | Write scope / next action |
 |---|---|---|---|
-| P0-0 host attribution | KN-07/08/17 | READY read-only; physical BLOCKED until exclusive quiet host | Review prior refusals, attribute host memory, strict canary and baseline; no repeated cache escalation |
-| P0-A NEON top-k | KN-06/19 | READY offline | Small sampler patch, scalar A/B and exact RNG tests; distinct candidate branch from main; physical only after P0-0 |
-| P0-B MTP feasibility | KN-06/14/21 | READY design/audit | Separate opt-in profile, verify existing native predictor and tests, account memory, matched on/off after P0-0 |
-| P0-C streamed overlap | KN-14/17/18 | READY read-only audit; implementation gated | Trace shared Metal/cache scheduling, C1 early submit then C2 progressive dispatch only with evidence |
-| P0-D M6 path audit | KN-19 | READY read-only audit; implementation gated | Actual device capabilities, shapes, dispatch and hotspot inventory; coordinate shared Metal edits with P0-C |
-| P1-E session replay | KN-06/14/26 | DEFERRED for implementation | Separate checkpoint and raw-call replay correctness; audit independently |
+| P0-0 host attribution | KN-07/08/17 | EXPLORATORY DONE; strict baseline OPEN | Host occupancy explained Dec 17 refusals; warning-override canary 16/16 bitwise vs Dec 17 ref; strict canary stopped at pressure 2 (swap 0). Re-run strict on quiet host |
+| P0-A NEON sampling | KN-06/19 | INTEGRATED (S0 verified); physical pending | `#1422` + `#1469` merged on `main` (opt-outs retained); `test_sampling` fast/safe-math PASS (8.6–9.1× top-k/full-vocab, 3.5× penalty). Combined sampled HTTP pending |
+| P0-B MTP profile | KN-06/14/21 | INTEGRATED opt-in; default OFF | Research profile/helper merged; exploratory CLI screen +19.0%–+52.8% decode with `EXACT_MATCH`. Combined HTTP off/on qualification pending |
+| P0-C streamed overlap | KN-14/17/18 | ITERATE (v1 excluded) | Design doc merged; v1 (`286e7d8`) 16/16 parity but `-5.5%` ABBA / `-11.0%…-17.9%` MTP on 2 GiB (87.5% miss rate). Preserved on research branch; next redesign needs overlap without pre-batch drain |
+| P0-D M6 path audit | KN-19 | NEUTRAL (not promoted) | `DS4_METAL_PLAIN_MV_NR0=1` ABBA `512/64` +0.81% (neutral); existing M5/M6 predicates retained |
+| P1-E session/server | KN-06/14/26 | INTEGRATED (S0 verified); HTTP pending | `#1410` + `#1471` + `#1408` merged; `ds4-server` unit tests PASS. Combined HTTP replay/cancel/timings check pending |
 | P1-F tokenizer | KN-06/07 | DEFERRED | Measure CPU tokenization fraction first |
-| Combined candidate | KN-22/26 | BLOCKED | Individual correctness, strict physical, MCB parity and combined Pareto review before any release decision |
+| Combined candidate | KN-22/26 | READY for quiet-host HTTP test | Build from updated `main` and run combined HTTP test (MTP off vs on, `timings`/`reasoning_tokens`, prefix reuse, `#1410` cancel preservation) once host is quiet; formal gates remain OPEN |
 
 Do not dispatch inference while another MCB/server job occupies the Mac. Use existing guarded launchers, unique manifests and exact binary identity; a forced warning-override campaign cannot close strict qualification. No new experiments have been implemented or executed by the plan itself.
 
