@@ -185,6 +185,16 @@ def compare_roles(compare="off-on"):
     raise ValueError(f"invalid compare mode: {compare}")
 
 
+_THREE_WAY_PERMS = (
+    ("mtp_off", "mtp_adaptive", "mtp_full"),
+    ("mtp_full", "mtp_adaptive", "mtp_off"),
+    ("mtp_adaptive", "mtp_full", "mtp_off"),
+    ("mtp_off", "mtp_full", "mtp_adaptive"),
+    ("mtp_full", "mtp_off", "mtp_adaptive"),
+    ("mtp_adaptive", "mtp_off", "mtp_full"),
+)
+
+
 def build_pair_schedule(order="abba", pairs=None, compare="off-on"):
     """Build list of pair arm orders for off-on, adaptive-full, or three-way comparison."""
     if order not in ("off-on", "on-off", "abba"):
@@ -202,6 +212,8 @@ def build_pair_schedule(order="abba", pairs=None, compare="off-on"):
             pair = forward
         elif order == "on-off":
             pair = reverse
+        elif compare == "three-way":
+            pair = _THREE_WAY_PERMS[i % len(_THREE_WAY_PERMS)]
         else:
             pair = forward if i % 2 == 0 else reverse
         schedule.append({"pair_index": i, "arms": list(pair)})
@@ -416,8 +428,15 @@ def effective_decode_tps(req):
     return None
 
 
-def extract_validated_req_metrics(final_log, response_id, *, require_telemetry):
-    """Parse and optionally enforce exactly one matching kn-req-metrics record per request."""
+def extract_validated_req_metrics(
+    final_log,
+    response_id,
+    *,
+    require_telemetry,
+    expected_completion_tokens=None,
+    expected_reasoning_tokens=None,
+):
+    """Parse and optionally enforce exactly one matching kn-req-metrics record and invariants."""
     parsed = mtp.parse_mtp_telemetry(final_log)
     if require_telemetry:
         if parsed["malformed_lines"]:
@@ -429,18 +448,42 @@ def extract_validated_req_metrics(final_log, response_id, *, require_telemetry):
         rm = parsed["request_metrics"][0]
         if response_id and rm.get("req_id") != response_id:
             raise RuntimeError(f"req_id mismatch: log={rm.get('req_id')} sse={response_id}")
+        mtp_d = rm.get("mtp")
+        moe_d = rm.get("moe_decode")
+        if not isinstance(mtp_d, dict) or not isinstance(moe_d, dict):
+            raise RuntimeError("kn-req-metrics missing required mtp or moe_decode section")
+        if "first_accepted" in mtp_d and "first_proposed" in mtp_d:
+            if mtp_d["first_accepted"] > mtp_d["first_proposed"]:
+                raise RuntimeError("telemetry invariant violated: first_accepted > first_proposed")
+        if "second_accepted" in mtp_d and "second_proposed" in mtp_d:
+            if mtp_d["second_accepted"] > mtp_d["second_proposed"]:
+                raise RuntimeError("telemetry invariant violated: second_accepted > second_proposed")
+        if "verify_cycles" in mtp_d and "depth2_cycles" in mtp_d and "depth3_cycles" in mtp_d:
+            if mtp_d["verify_cycles"] != mtp_d["depth2_cycles"] + mtp_d["depth3_cycles"]:
+                raise RuntimeError("telemetry invariant violated: verify_cycles != depth2_cycles + depth3_cycles")
+        if "extra_batch_hits" in moe_d and "hits" in moe_d:
+            if moe_d["extra_batch_hits"] > moe_d["hits"]:
+                raise RuntimeError("telemetry invariant violated: extra_batch_hits > hits")
+        rm_comp = rm.get("completion_tokens")
+        rm_reas = rm.get("reasoning_tokens", 0)
+        if isinstance(rm_comp, int) and isinstance(rm_reas, int) and rm_reas > rm_comp:
+            raise RuntimeError("telemetry invariant violated: reasoning_tokens > completion_tokens")
+        if expected_completion_tokens is not None and rm_comp != expected_completion_tokens:
+            raise RuntimeError(
+                f"completion_tokens mismatch: log={rm_comp} sse={expected_completion_tokens}"
+            )
+        if expected_reasoning_tokens is not None and rm.get("reasoning_tokens") != expected_reasoning_tokens:
+            raise RuntimeError(
+                f"reasoning_tokens mismatch: log={rm.get('reasoning_tokens')} sse={expected_reasoning_tokens}"
+            )
         return rm
     return parsed["request_metrics"][-1] if parsed["request_metrics"] else None
 
 
 def is_answer_complete(req, enable_thinking):
-    """Return False when visible answer is empty (including reasoning-truncated responses)."""
-    has_vis = bool(req.get("has_visible_content"))
-    if not has_vis:
-        return False
-    if enable_thinking and req.get("finish_reason") == "length" and not has_vis:
-        return False
-    return True
+    """Return True only when visible content is present and generation stopped cleanly."""
+    _ = enable_thinking
+    return bool(req.get("has_visible_content")) and req.get("finish_reason") == "stop"
 
 
 def _is_number(val):
@@ -498,25 +541,37 @@ def validate_workload_answer(wname, content):
 
 
 def evaluate_pair_parity(ctrl_r, cand_r):
-    """Evaluate five distinct parity/completeness dimensions between two paired requests."""
+    """Separate computational parity, visible content presence, completeness, and task validity."""
     visible_output_parity = ctrl_r.get("output_sha256") == cand_r.get("output_sha256")
     reasoning_parity = ctrl_r.get("reasoning_sha256") == cand_r.get("reasoning_sha256")
     completion_parity = ctrl_r.get("completion_tokens") == cand_r.get("completion_tokens")
     finish_reason_parity = ctrl_r.get("finish_reason") == cand_r.get("finish_reason")
-    answer_complete = bool(ctrl_r.get("answer_complete")) and bool(cand_r.get("answer_complete"))
-    exact_output_parity = (
+    computational_parity = (
         visible_output_parity
         and reasoning_parity
         and completion_parity
         and finish_reason_parity
-        and answer_complete
     )
+    both_have_visible_content = (
+        bool(ctrl_r.get("has_visible_content")) and bool(cand_r.get("has_visible_content"))
+    )
+    answer_complete = bool(ctrl_r.get("answer_complete")) and bool(cand_r.get("answer_complete"))
+    c_val = ctrl_r.get("task_validation") or {}
+    t_val = cand_r.get("task_validation") or {}
+    if c_val.get("checked") or t_val.get("checked"):
+        task_valid = bool(c_val.get("pass")) and bool(t_val.get("pass"))
+    else:
+        task_valid = None
+    exact_output_parity = computational_parity and answer_complete
     return {
         "visible_output_parity": visible_output_parity,
         "reasoning_parity": reasoning_parity,
         "completion_parity": completion_parity,
         "finish_reason_parity": finish_reason_parity,
+        "computational_parity": computational_parity,
+        "both_have_visible_content": both_have_visible_content,
         "answer_complete": answer_complete,
+        "task_valid": task_valid,
         "exact_output_parity": exact_output_parity,
     }
 
@@ -530,7 +585,7 @@ def _is_slow(req, slow_regime_tps, slow_regime_min_tokens):
 
 
 def _compute_baseline_tps(pair_results, control_arm, slow_regime_min_tokens, baseline_tps_by_workload=None):
-    """Build per-workload reference decode t/s from calibration or observed control arm."""
+    """Build order-symmetric per-workload reference t/s using max observed control throughput."""
     refs = {}
     if baseline_tps_by_workload:
         for k, v in baseline_tps_by_workload.items():
@@ -539,14 +594,14 @@ def _compute_baseline_tps(pair_results, control_arm, slow_regime_min_tokens, bas
     for pair in pair_results:
         reqs = (pair.get("arms", {}).get(control_arm) or {}).get("requests", {})
         for wname, req in reqs.items():
-            if wname in refs:
-                continue
             comp = req.get("completion_tokens")
             if not isinstance(comp, int) or comp < slow_regime_min_tokens:
                 continue
             tps = effective_decode_tps(req)
             if tps is not None and tps > 0:
-                refs[wname] = tps
+                prev = refs.get(wname)
+                if prev is None or tps > prev:
+                    refs[wname] = tps
     return refs
 
 
@@ -674,6 +729,7 @@ def _aggregate_pair_comparison(pair_results, control_arm, candidate_arm):
             "reasoning_parity": True,
             "completion_parity": True,
             "finish_reason_parity": True,
+            "computational_parity": True,
             "answer_complete": True,
             "exact_output_parity": True,
         }
@@ -733,6 +789,7 @@ def _aggregate_pair_comparison(pair_results, control_arm, candidate_arm):
             "all_reasoning_parity": flags["reasoning_parity"] if pair_entries else None,
             "all_completion_parity": flags["completion_parity"] if pair_entries else None,
             "all_finish_reason_parity": flags["finish_reason_parity"] if pair_entries else None,
+            "all_computational_parity": flags["computational_parity"] if pair_entries else None,
             "all_answer_complete": flags["answer_complete"] if pair_entries else None,
             "all_exact_output_parity": flags["exact_output_parity"] if pair_entries else None,
         }
@@ -925,9 +982,13 @@ def main():
 
             baseline_tps_by_workload = None
             if args.calibrate_aa:
+                long_min = max(128, args.slow_regime_min_tokens)
                 cal_spec = next(
-                    (sp for sp in suite if sp["max_tokens"] >= args.slow_regime_min_tokens and not sp["followup_kind"]),
-                    suite[0],
+                    (sp for sp in suite if sp["max_tokens"] >= long_min and not sp["followup_kind"]),
+                    next(
+                        (sp for sp in suite if sp["max_tokens"] >= args.slow_regime_min_tokens and not sp["followup_kind"]),
+                        suite[0],
+                    ),
                 )
                 cal_cfg = arm_config(control_arm, args.draft_rows)
                 cal_dest = out / "calibration-aa"
@@ -1150,6 +1211,8 @@ def main():
                                     final_log,
                                     result.get("response_id"),
                                     require_telemetry=args.req_telemetry,
+                                    expected_completion_tokens=result.get("completion_tokens"),
+                                    expected_reasoning_tokens=result.get("reasoning_tokens"),
                                 )
                                 if req_metrics and isinstance(req_metrics.get("mtp"), dict):
                                     vc = req_metrics["mtp"].get("verify_cycles", 0)
@@ -1500,6 +1563,80 @@ def self_test():
     assert set(tw_agg["comparisons"].keys()) == {"adaptive_vs_off", "full_vs_off", "full_vs_adaptive"}
     assert tw_agg["comparisons"]["full_vs_adaptive"]["prose-it-greedy"]["control_arm"] == "mtp_adaptive"
     assert tw_agg["comparisons"]["full_vs_adaptive"]["prose-it-greedy"]["candidate_arm"] == "mtp_full"
+
+    # 11. 6-permutation three-way balance (each arm appears twice in every slot)
+    six_sched = build_pair_schedule("abba", pairs=6, compare="three-way")
+    assert len({tuple(p["arms"]) for p in six_sched}) == 6
+    for slot in range(3):
+        counts = {}
+        for p in six_sched:
+            arm = p["arms"][slot]
+            counts[arm] = counts.get(arm, 0) + 1
+        assert counts == {"mtp_off": 2, "mtp_adaptive": 2, "mtp_full": 2}
+
+    # 12. Symmetric baseline stability: 12 -> 20 and 20 -> 12 both trigger diagnostic
+    order_low_high = [
+        {"pair_index": 0, "arms": {"mtp_off": {"requests": {"w": make_req(12.0, 10.0, 0.5, "a", 128, 100.0)}}}},
+        {"pair_index": 1, "arms": {"mtp_off": {"requests": {"w": make_req(20.0, 6.0, 0.5, "a", 128, 100.0)}}}},
+    ]
+    order_high_low = [
+        {"pair_index": 0, "arms": {"mtp_off": {"requests": {"w": make_req(20.0, 6.0, 0.5, "a", 128, 100.0)}}}},
+        {"pair_index": 1, "arms": {"mtp_off": {"requests": {"w": make_req(12.0, 10.0, 0.5, "a", 128, 100.0)}}}},
+    ]
+    assert classify_campaign(order_low_high, slow_regime_ratio=0.75)["regime_classification"] == "slow_regime_baseline_diagnostic_required"
+    assert classify_campaign(order_high_low, slow_regime_ratio=0.75)["regime_classification"] == "slow_regime_baseline_diagnostic_required"
+
+    # 13. Truncated JSON has visible content + computational parity, NOT answer_complete
+    trunc_a = make_req(12.0, 10.0, 0.5, hashlib.sha256(b'{"sensors":[').hexdigest(), 128, 100.0, finish="length", complete=False)
+    trunc_a["has_visible_content"] = True
+    trunc_a["task_validation"] = validate_workload_answer("json-structured", '{"sensors":[')
+    trunc_a["answer_complete"] = is_answer_complete(trunc_a, False)
+    trunc_b = dict(trunc_a)
+    assert trunc_a["has_visible_content"] is True
+    assert trunc_a["answer_complete"] is False
+    assert trunc_a["task_validation"]["pass"] is False
+    t_par = evaluate_pair_parity(trunc_a, trunc_b)
+    assert t_par["computational_parity"] is True
+    assert t_par["answer_complete"] is False
+    assert t_par["task_valid"] is False
+    assert t_par["exact_output_parity"] is False
+
+    # 14. Strict telemetry invariants reject incomplete/inconsistent records
+    for bad_obj, exp_comp, exp_reas in (
+        ({"req_id": "c"}, None, None),
+        ({
+            "req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0,
+            "mtp": {"verify_cycles": 2, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 3},
+            "moe_decode": {"hits": 10, "extra_batch_hits": 2},
+        }, 10, 0),
+        ({
+            "req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0,
+            "mtp": {"verify_cycles": 3, "depth2_cycles": 1, "depth3_cycles": 1, "first_proposed": 3, "first_accepted": 1},
+            "moe_decode": {"hits": 10, "extra_batch_hits": 2},
+        }, 10, 0),
+        ({
+            "req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0,
+            "mtp": {"verify_cycles": 2, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 1},
+            "moe_decode": {"hits": 10, "extra_batch_hits": 12},
+        }, 10, 0),
+        ({
+            "req_id": "c", "completion_tokens": 10, "reasoning_tokens": 0,
+            "mtp": {"verify_cycles": 2, "depth2_cycles": 2, "depth3_cycles": 0, "first_proposed": 2, "first_accepted": 1},
+            "moe_decode": {"hits": 10, "extra_batch_hits": 2},
+        }, 11, 0),
+    ):
+        try:
+            extract_validated_req_metrics(
+                "1226 11:19:30 kn-req-metrics " + json.dumps(bad_obj) + "\n",
+                "c",
+                require_telemetry=True,
+                expected_completion_tokens=exp_comp,
+                expected_reasoning_tokens=exp_reas,
+            )
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError(f"bad telemetry invariant accepted: {bad_obj}")
 
     # Port-free check
     with socket.socket() as sock:
