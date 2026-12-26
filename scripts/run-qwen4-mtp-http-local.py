@@ -161,10 +161,37 @@ def build_suite(suite_name):
     raise ValueError(f"unknown suite: {suite_name}")
 
 
-def build_pair_schedule(order="abba", pairs=None):
-    """Build list of pair arm orders using ('mtp_off', 'mtp_on') labels."""
+def arm_config(arm_name, default_draft_rows="adaptive"):
+    """Resolve (mtp_enabled, draft_rows) for an arm identifier."""
+    if arm_name == "mtp_off":
+        return {"mtp_enabled": False, "draft_rows": default_draft_rows}
+    if arm_name == "mtp_on":
+        return {"mtp_enabled": True, "draft_rows": default_draft_rows}
+    if arm_name == "mtp_adaptive":
+        return {"mtp_enabled": True, "draft_rows": "adaptive"}
+    if arm_name == "mtp_full":
+        return {"mtp_enabled": True, "draft_rows": "full"}
+    raise ValueError(f"unknown arm name: {arm_name}")
+
+
+def compare_roles(compare="off-on"):
+    """Return (control_arm, candidate_arms) for a comparison mode."""
+    if compare == "off-on":
+        return "mtp_off", ("mtp_on",)
+    if compare == "adaptive-full":
+        return "mtp_adaptive", ("mtp_full",)
+    if compare == "three-way":
+        return "mtp_off", ("mtp_adaptive", "mtp_full")
+    raise ValueError(f"invalid compare mode: {compare}")
+
+
+def build_pair_schedule(order="abba", pairs=None, compare="off-on"):
+    """Build list of pair arm orders for off-on, adaptive-full, or three-way comparison."""
     if order not in ("off-on", "on-off", "abba"):
         raise ValueError(f"invalid order: {order}")
+    control_arm, candidate_arms = compare_roles(compare)
+    forward = (control_arm, *candidate_arms)
+    reverse = tuple(reversed(forward))
     if pairs is None:
         pairs = 2 if order == "abba" else 1
     if not isinstance(pairs, int) or pairs < 1:
@@ -172,11 +199,11 @@ def build_pair_schedule(order="abba", pairs=None):
     schedule = []
     for i in range(pairs):
         if order == "off-on":
-            pair = ("mtp_off", "mtp_on")
+            pair = forward
         elif order == "on-off":
-            pair = ("mtp_on", "mtp_off")
+            pair = reverse
         else:
-            pair = ("mtp_off", "mtp_on") if i % 2 == 0 else ("mtp_on", "mtp_off")
+            pair = forward if i % 2 == 0 else reverse
         schedule.append({"pair_index": i, "arms": list(pair)})
     return schedule
 
@@ -199,6 +226,7 @@ def read_sse(lines, started, *, enable_thinking=False, clock=time.monotonic):
     """Parse OpenAI-compatible SSE stream including reasoning_tokens and #1408 timings."""
     content = []
     reasoning = []
+    response_id = None
     usage = None
     timings = None
     finish = None
@@ -221,6 +249,9 @@ def read_sse(lines, started, *, enable_thinking=False, clock=time.monotonic):
         row = json.loads(text)
         if row.get("error"):
             raise RuntimeError("server SSE error")
+        rid = row.get("id")
+        if response_id is None and isinstance(rid, str) and rid:
+            response_id = rid
         if row.get("usage") is not None:
             usage = row["usage"]
         if row.get("timings") is not None:
@@ -271,9 +302,12 @@ def read_sse(lines, started, *, enable_thinking=False, clock=time.monotonic):
         raise RuntimeError("empty response content")
 
     total_seconds = clock() - started
+    has_visible = bool(value.strip())
     return {
+        "response_id": response_id,
         "content": value,
         "reasoning": thought,
+        "has_visible_content": has_visible,
         "output_sha256": hashlib.sha256(value.encode()).hexdigest(),
         "reasoning_sha256": hashlib.sha256(thought.encode()).hexdigest() if thought else None,
         "prompt_tokens": prompt,
@@ -382,42 +416,213 @@ def effective_decode_tps(req):
     return None
 
 
+def extract_validated_req_metrics(final_log, response_id, *, require_telemetry):
+    """Parse and optionally enforce exactly one matching kn-req-metrics record per request."""
+    parsed = mtp.parse_mtp_telemetry(final_log)
+    if require_telemetry:
+        if parsed["malformed_lines"]:
+            raise RuntimeError("malformed kn-req-metrics line: " + parsed["malformed_lines"][0])
+        if len(parsed["request_metrics"]) != 1:
+            raise RuntimeError(
+                f"expected exactly 1 kn-req-metrics record, got {len(parsed['request_metrics'])}"
+            )
+        rm = parsed["request_metrics"][0]
+        if response_id and rm.get("req_id") != response_id:
+            raise RuntimeError(f"req_id mismatch: log={rm.get('req_id')} sse={response_id}")
+        return rm
+    return parsed["request_metrics"][-1] if parsed["request_metrics"] else None
+
+
+def is_answer_complete(req, enable_thinking):
+    """Return False when visible answer is empty (including reasoning-truncated responses)."""
+    has_vis = bool(req.get("has_visible_content"))
+    if not has_vis:
+        return False
+    if enable_thinking and req.get("finish_reason") == "length" and not has_vis:
+        return False
+    return True
+
+
+def _is_number(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def validate_workload_answer(wname, content):
+    """Deterministic task validators for structured JSON and math workloads."""
+    if wname == "json-structured":
+        raw = content.strip()
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, ValueError) as exc:
+            return {"checked": True, "pass": False, "reason": f"invalid JSON: {exc}"}
+        required_ids = {"alpha", "beta", "gamma"}
+        entries = []
+        if isinstance(data, list):
+            entries = data
+        elif isinstance(data, dict):
+            if required_ids <= set(data.keys()) and all(isinstance(data[k], dict) for k in required_ids):
+                entries = [data[k] for k in sorted(required_ids)]
+            else:
+                for val in data.values():
+                    if isinstance(val, list):
+                        entries = val
+                        break
+        found = {}
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            sid = item.get("id")
+            if isinstance(sid, str):
+                found[sid] = item
+        missing = sorted(required_ids - set(found.keys()))
+        if missing:
+            return {"checked": True, "pass": False, "reason": f"missing sensor ids: {missing}"}
+        for sid in sorted(required_ids):
+            item = found[sid]
+            if not (
+                isinstance(item.get("id"), str)
+                and isinstance(item.get("unit"), str)
+                and _is_number(item.get("min_val"))
+                and _is_number(item.get("max_val"))
+                and isinstance(item.get("calibrated"), bool)
+            ):
+                return {"checked": True, "pass": False, "reason": f"invalid schema for sensor {sid}"}
+        return {"checked": True, "pass": True, "reason": None}
+    if wname == "reasoning-math":
+        if not content.strip():
+            return {"checked": True, "pass": False, "reason": "empty visible answer"}
+        if re.search(r"\b675\b", content) is None:
+            return {"checked": True, "pass": False, "reason": "expected 675 minutes in visible answer"}
+        return {"checked": True, "pass": True, "reason": None}
+    return {"checked": False, "pass": None, "reason": None}
+
+
+def evaluate_pair_parity(ctrl_r, cand_r):
+    """Evaluate five distinct parity/completeness dimensions between two paired requests."""
+    visible_output_parity = ctrl_r.get("output_sha256") == cand_r.get("output_sha256")
+    reasoning_parity = ctrl_r.get("reasoning_sha256") == cand_r.get("reasoning_sha256")
+    completion_parity = ctrl_r.get("completion_tokens") == cand_r.get("completion_tokens")
+    finish_reason_parity = ctrl_r.get("finish_reason") == cand_r.get("finish_reason")
+    answer_complete = bool(ctrl_r.get("answer_complete")) and bool(cand_r.get("answer_complete"))
+    exact_output_parity = (
+        visible_output_parity
+        and reasoning_parity
+        and completion_parity
+        and finish_reason_parity
+        and answer_complete
+    )
+    return {
+        "visible_output_parity": visible_output_parity,
+        "reasoning_parity": reasoning_parity,
+        "completion_parity": completion_parity,
+        "finish_reason_parity": finish_reason_parity,
+        "answer_complete": answer_complete,
+        "exact_output_parity": exact_output_parity,
+    }
+
+
 def _is_slow(req, slow_regime_tps, slow_regime_min_tokens):
     comp = req.get("completion_tokens")
     if not isinstance(comp, int) or comp < slow_regime_min_tokens:
         return False
     tps = effective_decode_tps(req)
-    return tps is not None and tps < slow_regime_tps
+    return tps is not None and slow_regime_tps is not None and tps < slow_regime_tps
 
 
-def classify_campaign(pair_results, slow_regime_tps=15.0, slow_regime_min_tokens=32):
-    """Classify slow-regime occurrences across paired MTP off/on arms without dropping runs."""
-    slow_off = []
-    slow_on = []
+def _compute_baseline_tps(pair_results, control_arm, slow_regime_min_tokens, baseline_tps_by_workload=None):
+    """Build per-workload reference decode t/s from calibration or observed control arm."""
+    refs = {}
+    if baseline_tps_by_workload:
+        for k, v in baseline_tps_by_workload.items():
+            if _is_number(v) and v > 0:
+                refs[k] = float(v)
+    for pair in pair_results:
+        reqs = (pair.get("arms", {}).get(control_arm) or {}).get("requests", {})
+        for wname, req in reqs.items():
+            if wname in refs:
+                continue
+            comp = req.get("completion_tokens")
+            if not isinstance(comp, int) or comp < slow_regime_min_tokens:
+                continue
+            tps = effective_decode_tps(req)
+            if tps is not None and tps > 0:
+                refs[wname] = tps
+    return refs
+
+
+def _slow_threshold_for(wname, refs, slow_regime_ratio, slow_regime_tps):
+    """Combine relative threshold (ratio * baseline) and optional absolute floor."""
+    thresholds = []
+    if slow_regime_ratio is not None and wname in refs:
+        thresholds.append(slow_regime_ratio * refs[wname])
+    if slow_regime_tps is not None:
+        thresholds.append(slow_regime_tps)
+    return max(thresholds) if thresholds else None
+
+
+def classify_campaign(
+    pair_results,
+    *,
+    control_arm="mtp_off",
+    candidate_arms=("mtp_on",),
+    slow_regime_ratio=0.75,
+    slow_regime_tps=None,
+    slow_regime_min_tokens=32,
+    baseline_tps_by_workload=None,
+):
+    """Classify slow-regime occurrences using relative baseline threshold without dropping runs."""
+    refs = _compute_baseline_tps(
+        pair_results, control_arm, slow_regime_min_tokens, baseline_tps_by_workload
+    )
+    slow_control = []
+    slow_candidates = []
     for pair in pair_results:
         pidx = pair["pair_index"]
-        for arm_name, target_list in (("mtp_off", slow_off), ("mtp_on", slow_on)):
-            reqs = (pair.get("arms", {}).get(arm_name) or {}).get("requests", {})
-            for wname, req in reqs.items():
-                if _is_slow(req, slow_regime_tps, slow_regime_min_tokens):
-                    target_list.append({
+        ctrl_reqs = (pair.get("arms", {}).get(control_arm) or {}).get("requests", {})
+        for wname, req in ctrl_reqs.items():
+            thr = _slow_threshold_for(wname, refs, slow_regime_ratio, slow_regime_tps)
+            if _is_slow(req, thr, slow_regime_min_tokens):
+                slow_control.append({
+                    "pair_index": pidx,
+                    "arm": control_arm,
+                    "workload": wname,
+                    "decode_tps": effective_decode_tps(req),
+                    "threshold_tps": thr,
+                    "baseline_tps": refs.get(wname),
+                    "completion_tokens": req.get("completion_tokens"),
+                })
+        for cand_arm in candidate_arms:
+            cand_reqs = (pair.get("arms", {}).get(cand_arm) or {}).get("requests", {})
+            for wname, req in cand_reqs.items():
+                thr = _slow_threshold_for(wname, refs, slow_regime_ratio, slow_regime_tps)
+                if _is_slow(req, thr, slow_regime_min_tokens):
+                    slow_candidates.append({
                         "pair_index": pidx,
+                        "arm": cand_arm,
                         "workload": wname,
                         "decode_tps": effective_decode_tps(req),
+                        "threshold_tps": thr,
+                        "baseline_tps": refs.get(wname),
                         "completion_tokens": req.get("completion_tokens"),
                     })
-    if slow_off:
+    if slow_control:
         classification = "slow_regime_baseline_diagnostic_required"
-    elif slow_on:
+    elif slow_candidates:
         classification = "mtp_regression_observed_retained"
     else:
         classification = "normal_regime"
     return {
         "regime_classification": classification,
-        "slow_regime_tps_threshold": slow_regime_tps,
+        "control_arm": control_arm,
+        "candidate_arms": list(candidate_arms),
+        "slow_regime_ratio": slow_regime_ratio,
+        "slow_regime_tps_floor": slow_regime_tps,
         "slow_regime_min_tokens": slow_regime_min_tokens,
-        "slow_off_events": slow_off,
-        "slow_on_events": slow_on,
+        "baseline_tps_by_workload": refs,
+        "slow_off_events": slow_control,
+        "slow_on_events": slow_candidates,
+        "slow_control_events": slow_control,
+        "slow_candidate_events": slow_candidates,
     }
 
 
@@ -443,12 +648,11 @@ def _summarize_values(values):
     }
 
 
-def aggregate_pairs(pair_results, slow_regime_tps=15.0, slow_regime_min_tokens=32):
-    """Compute per-workload paired ratios (mtp_on/mtp_off), pooled totals, parity and regime."""
+def _aggregate_pair_comparison(pair_results, control_arm, candidate_arm):
     workloads = []
     seen = set()
     for pair in pair_results:
-        for arm_name in ("mtp_off", "mtp_on"):
+        for arm_name in (control_arm, candidate_arm):
             for wname in (pair.get("arms", {}).get(arm_name) or {}).get("requests", {}):
                 if wname not in seen:
                     seen.add(wname)
@@ -465,23 +669,28 @@ def aggregate_pairs(pair_results, slow_regime_tps=15.0, slow_regime_min_tokens=3
         off_seconds = 0.0
         on_tokens = 0
         on_seconds = 0.0
-        all_parity = True
+        flags = {
+            "visible_output_parity": True,
+            "reasoning_parity": True,
+            "completion_parity": True,
+            "finish_reason_parity": True,
+            "answer_complete": True,
+            "exact_output_parity": True,
+        }
 
         for pair in pair_results:
-            off_r = (pair.get("arms", {}).get("mtp_off") or {}).get("requests", {}).get(wname)
-            on_r = (pair.get("arms", {}).get("mtp_on") or {}).get("requests", {}).get(wname)
+            off_r = (pair.get("arms", {}).get(control_arm) or {}).get("requests", {}).get(wname)
+            on_r = (pair.get("arms", {}).get(candidate_arm) or {}).get("requests", {}).get(wname)
             if not off_r or not on_r:
                 continue
             off_tps = effective_decode_tps(off_r)
             on_tps = effective_decode_tps(on_r)
             off_ra = (off_r.get("req_metrics") or {}).get("read_amplification_bytes_per_token")
             on_ra = (on_r.get("req_metrics") or {}).get("read_amplification_bytes_per_token")
-            parity = (
-                off_r.get("output_sha256") == on_r.get("output_sha256")
-                and off_r.get("completion_tokens") == on_r.get("completion_tokens")
-            )
-            if not parity:
-                all_parity = False
+            p_flags = evaluate_pair_parity(off_r, on_r)
+            for k in flags:
+                if not p_flags[k]:
+                    flags[k] = False
             dr = _safe_ratio(on_tps, off_tps)
             tr = _safe_ratio(on_r.get("total_seconds"), off_r.get("total_seconds"))
             fr = _safe_ratio(on_r.get("ttft_first_token_seconds"), off_r.get("ttft_first_token_seconds"))
@@ -496,16 +705,20 @@ def aggregate_pairs(pair_results, slow_regime_tps=15.0, slow_regime_min_tokens=3
             on_seconds += on_r.get("total_seconds", 0.0)
             pair_entries.append({
                 "pair_index": pair["pair_index"],
+                "control_arm": control_arm,
+                "candidate_arm": candidate_arm,
                 "off_decode_tps": off_tps,
                 "on_decode_tps": on_tps,
                 "decode_ratio_on_over_off": dr,
                 "total_time_ratio_on_over_off": tr,
                 "ttft_ratio_on_over_off": fr,
                 "read_amp_ratio_on_over_off": rar,
-                "exact_output_parity": parity,
+                **p_flags,
             })
 
         by_workload[wname] = {
+            "control_arm": control_arm,
+            "candidate_arm": candidate_arm,
             "pairs": pair_entries,
             "decode_ratio_on_over_off": _summarize_values(decode_ratios),
             "total_time_ratio_on_over_off": _summarize_values(total_ratios),
@@ -516,12 +729,58 @@ def aggregate_pairs(pair_results, slow_regime_tps=15.0, slow_regime_min_tokens=3
             "pooled_on_tokens": on_tokens,
             "pooled_on_total_seconds": on_seconds,
             "pooled_total_time_ratio_on_over_off": _safe_ratio(on_seconds, off_seconds),
-            "all_exact_output_parity": all_parity if pair_entries else None,
+            "all_visible_output_parity": flags["visible_output_parity"] if pair_entries else None,
+            "all_reasoning_parity": flags["reasoning_parity"] if pair_entries else None,
+            "all_completion_parity": flags["completion_parity"] if pair_entries else None,
+            "all_finish_reason_parity": flags["finish_reason_parity"] if pair_entries else None,
+            "all_answer_complete": flags["answer_complete"] if pair_entries else None,
+            "all_exact_output_parity": flags["exact_output_parity"] if pair_entries else None,
         }
+    return by_workload
+
+
+def aggregate_pairs(
+    pair_results,
+    *,
+    control_arm="mtp_off",
+    candidate_arm="mtp_on",
+    compare="off-on",
+    slow_regime_ratio=0.75,
+    slow_regime_tps=None,
+    slow_regime_min_tokens=32,
+    baseline_tps_by_workload=None,
+):
+    """Compute per-workload paired ratios, parity breakdown, and slow-regime classification."""
+    if compare == "three-way":
+        ctrl, cands = "mtp_off", ("mtp_adaptive", "mtp_full")
+        workloads = _aggregate_pair_comparison(pair_results, "mtp_off", "mtp_adaptive")
+        comparisons = {
+            "adaptive_vs_off": workloads,
+            "full_vs_off": _aggregate_pair_comparison(pair_results, "mtp_off", "mtp_full"),
+            "full_vs_adaptive": _aggregate_pair_comparison(pair_results, "mtp_adaptive", "mtp_full"),
+        }
+    elif compare == "adaptive-full":
+        ctrl, cands = "mtp_adaptive", ("mtp_full",)
+        workloads = _aggregate_pair_comparison(pair_results, "mtp_adaptive", "mtp_full")
+        comparisons = {"full_vs_adaptive": workloads}
+    else:
+        ctrl, cands = control_arm, (candidate_arm,)
+        workloads = _aggregate_pair_comparison(pair_results, control_arm, candidate_arm)
+        comparisons = {f"{candidate_arm}_vs_{control_arm}": workloads}
 
     return {
-        "regime": classify_campaign(pair_results, slow_regime_tps, slow_regime_min_tokens),
-        "workloads": by_workload,
+        "compare": compare,
+        "regime": classify_campaign(
+            pair_results,
+            control_arm=ctrl,
+            candidate_arms=cands,
+            slow_regime_ratio=slow_regime_ratio,
+            slow_regime_tps=slow_regime_tps,
+            slow_regime_min_tokens=slow_regime_min_tokens,
+            baseline_tps_by_workload=baseline_tps_by_workload,
+        ),
+        "workloads": workloads,
+        "comparisons": comparisons,
     }
 
 
@@ -551,6 +810,7 @@ def main():
     p.add_argument("--port", type=int, default=8081)
     p.add_argument("--ctx", type=int, choices=mtp.MTP_PROFILE["context"]["allowed"], default=4096)
     p.add_argument("--order", choices=("off-on", "on-off", "abba"), default="abba")
+    p.add_argument("--compare", choices=("off-on", "adaptive-full", "three-way"), default="off-on")
     p.add_argument("--pairs", type=int, default=None)
     p.add_argument("--suite", choices=("screen", "full", "italian-vocab"), default="screen")
     p.add_argument("--draft-rows", choices=mtp.MTP_PROFILE["mtp"]["draft_rows_modes"], default="adaptive")
@@ -559,8 +819,10 @@ def main():
     tel_grp = p.add_mutually_exclusive_group()
     tel_grp.add_argument("--req-telemetry", dest="req_telemetry", action="store_true", default=True)
     tel_grp.add_argument("--no-req-telemetry", dest="req_telemetry", action="store_false")
-    p.add_argument("--slow-regime-tps", type=float, default=15.0)
+    p.add_argument("--slow-regime-ratio", type=float, default=0.75)
+    p.add_argument("--slow-regime-tps", type=float, default=None)
     p.add_argument("--slow-regime-min-tokens", type=int, default=32)
+    p.add_argument("--calibrate-aa", action="store_true")
     p.add_argument("--force", action="store_true")
     p.add_argument("--hash-mode", choices=("nocache", "buffered"), default="nocache")
     p.add_argument("--self-test", action="store_true")
@@ -573,7 +835,8 @@ def main():
     if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
         raise RuntimeError("run directly in Mac terminal")
 
-    schedule = build_pair_schedule(args.order, args.pairs)
+    schedule = build_pair_schedule(args.order, args.pairs, compare=args.compare)
+    control_arm, candidate_arms = compare_roles(args.compare)
     suite = build_suite(args.suite)
     engine.host_check()
     os.umask(0o077)
@@ -586,6 +849,7 @@ def main():
         "qualification": False,
         "context": args.ctx,
         "suite": args.suite,
+        "compare": args.compare,
         "order": args.order,
         "schedule": schedule,
         "cache_policy": "static",
@@ -595,8 +859,11 @@ def main():
             "mtp_prefill": args.mtp_prefill,
             "req_telemetry": args.req_telemetry,
         },
+        "slow_regime_ratio": args.slow_regime_ratio,
         "slow_regime_tps": args.slow_regime_tps,
         "slow_regime_min_tokens": args.slow_regime_min_tokens,
+        "calibrate_aa": args.calibrate_aa,
+        "calibration": None,
         "source_revision": engine.git("rev-parse", "HEAD").decode().strip(),
         "memory_policy": "warning_override_exploratory" if args.force else "strict",
         "hash_mode": args.hash_mode,
@@ -656,12 +923,92 @@ def main():
                 base.write_json(out / "hash-host-samples.json", hash_samples)
                 save()
 
+            baseline_tps_by_workload = None
+            if args.calibrate_aa:
+                cal_spec = next(
+                    (sp for sp in suite if sp["max_tokens"] >= args.slow_regime_min_tokens and not sp["followup_kind"]),
+                    suite[0],
+                )
+                cal_cfg = arm_config(control_arm, args.draft_rows)
+                cal_dest = out / "calibration-aa"
+                cal_dest.mkdir()
+                cal_log = cal_dest / "server.log"
+                cal_env = mtp.mtp_env(
+                    cache_policy="static",
+                    mtp_prefill=args.mtp_prefill,
+                    mtp_depth=args.mtp_depth,
+                    draft_rows=cal_cfg["draft_rows"],
+                    req_telemetry=args.req_telemetry,
+                )
+                cal_cmd = [
+                    str(source / "ds4-server"),
+                    *engine.profile_flags(model),
+                    *mtp.mtp_flags("server", mtp_enabled=cal_cfg["mtp_enabled"]),
+                    "--ctx", str(args.ctx),
+                    "--host", "127.0.0.1",
+                    "--port", str(args.port),
+                ]
+                cal_baseline = local.snapshot(base)["memory"]
+                cal_samples = []
+                cal_proc = None
+                cal_runs = []
+                stage("calibrate-aa")
+                port_free(args.port)
+                try:
+                    with cal_log.open("w") as log:
+                        started = time.monotonic()
+                        cal_proc = subprocess.Popen(
+                            cal_cmd, cwd=source, env=cal_env,
+                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                        )
+                        def cal_check():
+                            if cal_proc is None or cal_proc.poll() is not None:
+                                raise RuntimeError("calibration server exited")
+                            return guard(cal_baseline, cal_samples)
+                        deadline = started + 300
+                        while time.monotonic() < deadline:
+                            cal_check()
+                            try:
+                                with serve.OPENER.open(f"http://127.0.0.1:{args.port}/v1/models", timeout=2) as res:
+                                    ids = serve.model_ids(json.load(res))
+                                if not serve.ALIASES <= ids:
+                                    raise RuntimeError("model aliases missing")
+                                break
+                            except OSError:
+                                time.sleep(0.5)
+                        else:
+                            raise RuntimeError("calibration server readiness timeout")
+                        for idx in range(2):
+                            res = guarded_request(args.port, cal_spec, cal_check)
+                            tps = effective_decode_tps(res)
+                            cal_runs.append({"run": idx, "completion_tokens": res["completion_tokens"], "decode_tps": tps})
+                finally:
+                    if cal_proc is not None and cal_proc.poll() is None:
+                        base.stop(cal_proc)
+                port_free(args.port)
+                cal_tps = [x["decode_tps"] for x in cal_runs if x["decode_tps"] is not None]
+                cal_med = statistics.median(cal_tps) if cal_tps else None
+                cal_spread = (max(cal_tps) / min(cal_tps)) if len(cal_tps) >= 2 and min(cal_tps) > 0 else None
+                if cal_med is not None:
+                    baseline_tps_by_workload = {cal_spec["name"]: cal_med}
+                report["calibration"] = {
+                    "arm": control_arm,
+                    "workload": cal_spec["name"],
+                    "runs": cal_runs,
+                    "calibration_baseline_tps": cal_med,
+                    "aa_spread_ratio": cal_spread,
+                }
+                save()
+
+            suspended_mid_campaign = False
             for pair_info in schedule:
                 pidx = pair_info["pair_index"]
                 pair_record = {"pair_index": pidx, "order": pair_info["arms"], "arms": {}}
                 report["pairs"].append(pair_record)
                 for arm_name in pair_info["arms"]:
-                    mtp_on = (arm_name == "mtp_on")
+                    acfg = arm_config(arm_name, args.draft_rows)
+                    mtp_on = acfg["mtp_enabled"]
+                    arm_draft_rows = acfg["draft_rows"]
                     stage(f"pair{pidx}-{arm_name}-startup")
                     engine.busy()
                     port_free(args.port)
@@ -671,6 +1018,7 @@ def main():
                     arm = {
                         "arm": arm_name,
                         "mtp_enabled": mtp_on,
+                        "draft_rows": arm_draft_rows,
                         "requests": {},
                         "before": local.snapshot(base),
                     }
@@ -684,7 +1032,7 @@ def main():
                         cache_policy="static",
                         mtp_prefill=args.mtp_prefill,
                         mtp_depth=args.mtp_depth,
-                        draft_rows=args.draft_rows,
+                        draft_rows=arm_draft_rows,
                         req_telemetry=args.req_telemetry,
                     )
                     flags = (
@@ -798,20 +1146,21 @@ def main():
                                 (dest / f"{wname}.txt").write_text(content)
                                 if reasoning:
                                     (dest / f"{wname}.reasoning.txt").write_text(reasoning)
-                                parsed_tail = mtp.parse_mtp_telemetry(final_log)
-                                req_metrics = (
-                                    parsed_tail["request_metrics"][-1]
-                                    if parsed_tail["request_metrics"]
-                                    else None
+                                req_metrics = extract_validated_req_metrics(
+                                    final_log,
+                                    result.get("response_id"),
+                                    require_telemetry=args.req_telemetry,
                                 )
                                 if req_metrics and isinstance(req_metrics.get("mtp"), dict):
                                     vc = req_metrics["mtp"].get("verify_cycles", 0)
                                     if not mtp_on and vc != 0:
-                                        raise RuntimeError(f"unexpected MTP verify cycles on mtp_off: {vc}")
+                                        raise RuntimeError(f"unexpected MTP verify cycles on {arm_name}: {vc}")
                                     eligible_verify_total += vc
                                 result["req_metrics"] = req_metrics
                                 result["native_decode"] = decode_log(final_log, result["completion_tokens"])
                                 result["effective_decode_tps"] = effective_decode_tps(result)
+                                result["answer_complete"] = is_answer_complete(result, spec["enable_thinking"])
+                                result["task_validation"] = validate_workload_answer(wname, content)
                                 result["slow_regime"] = _is_slow(
                                     result, args.slow_regime_tps, args.slow_regime_min_tokens
                                 )
@@ -881,11 +1230,33 @@ def main():
                             raise RuntimeError("expected positive MTP verify cycles on mtp_on arm")
                     save()
 
+                inter_regime = classify_campaign(
+                    report["pairs"],
+                    control_arm=control_arm,
+                    candidate_arms=candidate_arms,
+                    slow_regime_ratio=args.slow_regime_ratio,
+                    slow_regime_tps=args.slow_regime_tps,
+                    slow_regime_min_tokens=args.slow_regime_min_tokens,
+                    baseline_tps_by_workload=baseline_tps_by_workload,
+                )
+                pair_record["intermediate_regime"] = inter_regime
+                save()
+                if inter_regime["regime_classification"] == "slow_regime_baseline_diagnostic_required":
+                    suspended_mid_campaign = True
+                    break
+
             report["summary"] = aggregate_pairs(
-                report["pairs"], args.slow_regime_tps, args.slow_regime_min_tokens
+                report["pairs"],
+                control_arm=control_arm,
+                candidate_arm=candidate_arms[0],
+                compare=args.compare,
+                slow_regime_ratio=args.slow_regime_ratio,
+                slow_regime_tps=args.slow_regime_tps,
+                slow_regime_min_tokens=args.slow_regime_min_tokens,
+                baseline_tps_by_workload=baseline_tps_by_workload,
             )
             regime_cls = report["summary"]["regime"]["regime_classification"]
-            if regime_cls == "slow_regime_baseline_diagnostic_required":
+            if suspended_mid_campaign or regime_cls == "slow_regime_baseline_diagnostic_required":
                 report["status"] = "suspended_slow_regime_diagnostic_required"
             else:
                 report["status"] = (
@@ -910,13 +1281,14 @@ def self_test():
     def row(obj):
         return ("data: " + json.dumps(obj) + "\n").encode()
 
-    # 1. SSE parsing with reasoning_content, reasoning_tokens and #1408 timings
+    # 1. SSE parsing with response_id, reasoning_content, reasoning_tokens and #1408 timings
     chunks = [
-        row({"choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]}),
-        row({"choices": [{"delta": {"reasoning_content": "step 1 "}, "finish_reason": None}]}),
-        row({"choices": [{"delta": {"content": "42"}, "finish_reason": None}]}),
-        row({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+        row({"id": "chatcmpl-sse1", "choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]}),
+        row({"id": "chatcmpl-sse1", "choices": [{"delta": {"reasoning_content": "step 1 "}, "finish_reason": None}]}),
+        row({"id": "chatcmpl-sse1", "choices": [{"delta": {"content": "42"}, "finish_reason": None}]}),
+        row({"id": "chatcmpl-sse1", "choices": [{"delta": {}, "finish_reason": "stop"}]}),
         row({
+            "id": "chatcmpl-sse1",
             "choices": [],
             "usage": {
                 "prompt_tokens": 120,
@@ -938,6 +1310,8 @@ def self_test():
     ]
     now = iter((1.0, 1.5, 2.0))
     r = read_sse(chunks, 0.0, enable_thinking=True, clock=lambda: next(now))
+    assert r["response_id"] == "chatcmpl-sse1"
+    assert r["has_visible_content"] is True
     assert r["content"] == "42" and r["reasoning"] == "step 1 "
     assert r["cached_tokens"] == 40 and r["reasoning_tokens"] == 6
     assert r["ttft_first_token_seconds"] == 1.0
@@ -962,7 +1336,7 @@ def self_test():
     else:
         raise AssertionError("reasoning output accepted when enable_thinking=False")
 
-    # 4. Pair schedule generation
+    # 4. Pair schedule generation (off-on, adaptive-full, three-way)
     assert build_pair_schedule("off-on") == [{"pair_index": 0, "arms": ["mtp_off", "mtp_on"]}]
     assert build_pair_schedule("on-off") == [{"pair_index": 0, "arms": ["mtp_on", "mtp_off"]}]
     assert build_pair_schedule("abba") == [
@@ -971,86 +1345,161 @@ def self_test():
     ]
     assert len(build_pair_schedule("abba", pairs=4)) == 4
     assert build_pair_schedule("abba", pairs=4)[3]["arms"] == ["mtp_on", "mtp_off"]
+    assert build_pair_schedule("abba", compare="adaptive-full") == [
+        {"pair_index": 0, "arms": ["mtp_adaptive", "mtp_full"]},
+        {"pair_index": 1, "arms": ["mtp_full", "mtp_adaptive"]},
+    ]
+    assert build_pair_schedule("abba", compare="three-way") == [
+        {"pair_index": 0, "arms": ["mtp_off", "mtp_adaptive", "mtp_full"]},
+        {"pair_index": 1, "arms": ["mtp_full", "mtp_adaptive", "mtp_off"]},
+    ]
 
     # 5. Suite builders
     assert len(build_suite("italian-vocab")) == 4
     assert len(build_suite("screen")) == 7
     assert len(build_suite("full")) == 10
 
-    # 6. kn-req-metrics attachment & classify_campaign + aggregate_pairs
-    def make_req(tps, total_s, ttft_s, sha, comp, ra):
+    # 6. Mandatory req_metrics validation & timestamped server_log() format
+    sample_json = json.dumps({
+        "req_id": "chatcmpl-sse1",
+        "finish": "stop",
+        "prompt_tokens": 100,
+        "cached_tokens": 0,
+        "completion_tokens": 64,
+        "reasoning_tokens": 0,
+        "prompt_ms": 300,
+        "predicted_ms": 2500,
+        "mtp": {"verify_cycles": 32, "plain_cycles": 0, "first_proposed": 32, "first_accepted": 20, "emitted_tokens": 52},
+        "moe_decode": {
+            "layer_visits": 1280, "unique_experts": 15360, "hits": 16000,
+            "extra_batch_hits": 4000, "misses": 3200, "pread_bytes": 6400000000, "pread_ms": 1280,
+        },
+    })
+    ts_tail = f"1226 11:19:30 kn-req-metrics {sample_json}\n"
+    rm = extract_validated_req_metrics(ts_tail, "chatcmpl-sse1", require_telemetry=True)
+    assert rm["read_amplification_bytes_per_token"] == 100000000.0
+    assert rm["pread_wall_ms_per_token"] == 20.0
+    for bad_tail, rid in (
+        ("no metrics here\n", "chatcmpl-sse1"),
+        (ts_tail + ts_tail, "chatcmpl-sse1"),
+        (ts_tail, "chatcmpl-WRONG"),
+    ):
+        try:
+            extract_validated_req_metrics(bad_tail, rid, require_telemetry=True)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError(f"invalid telemetry accepted for rid={rid}")
+
+    # 7. Deterministic task validators
+    good_json = json.dumps({
+        "alpha": {"id": "alpha", "unit": "C", "min_val": 0, "max_val": 100.5, "calibrated": True},
+        "beta": {"id": "beta", "unit": "V", "min_val": 0, "max_val": 5, "calibrated": False},
+        "gamma": {"id": "gamma", "unit": "Pa", "min_val": 10, "max_val": 200, "calibrated": True},
+    })
+    assert validate_workload_answer("json-structured", good_json)["pass"] is True
+    assert validate_workload_answer("json-structured", '{"alpha":{}}')["pass"] is False
+    assert validate_workload_answer("reasoning-math", "Il serbatoio si riempie in 675 minuti.")["pass"] is True
+    assert validate_workload_answer("reasoning-math", "In 600 minuti.")["pass"] is False
+    assert validate_workload_answer("reasoning-math", "")["pass"] is False
+
+    # 8. Parity breakdown: empty visible content + differing reasoning + length -> FAIL
+    def make_req(tps, total_s, ttft_s, sha, comp, ra, *, reasoning_sha=None, finish="stop", complete=True):
         return {
             "completion_tokens": comp,
             "total_seconds": total_s,
             "ttft_first_token_seconds": ttft_s,
             "output_sha256": sha,
+            "reasoning_sha256": reasoning_sha,
+            "finish_reason": finish,
+            "answer_complete": complete,
             "timings": {"predicted_per_second": tps},
             "req_metrics": {"read_amplification_bytes_per_token": ra},
         }
 
-    tail = (
-        'kn-req-metrics {"req_id":"c1","finish":"stop","prompt_tokens":100,"cached_tokens":0,'
-        '"completion_tokens":64,"reasoning_tokens":0,"prompt_ms":300,"predicted_ms":2500,'
-        '"mtp":{"verify_cycles":32,"first_proposed":32,"first_accepted":20,"emitted_tokens":52},'
-        '"moe_decode":{"layer_visits":1280,"unique_experts":15360,"hits":16000,'
-        '"extra_batch_hits":4000,"misses":3200,"pread_bytes":6400000000,"pread_ms":1280}}\n'
-    )
-    parsed = mtp.parse_mtp_telemetry(tail)
-    assert len(parsed["request_metrics"]) == 1
-    assert parsed["request_metrics"][0]["read_amplification_bytes_per_token"] == 100000000.0
+    empty_sha = hashlib.sha256(b"").hexdigest()
+    bad_a = make_req(12.0, 10.0, 0.5, empty_sha, 128, 100.0, reasoning_sha="r1", finish="length", complete=False)
+    bad_b = make_req(12.0, 10.0, 0.5, empty_sha, 128, 100.0, reasoning_sha="r2", finish="length", complete=False)
+    pf = evaluate_pair_parity(bad_a, bad_b)
+    assert pf["visible_output_parity"] is True
+    assert pf["reasoning_parity"] is False
+    assert pf["answer_complete"] is False
+    assert pf["exact_output_parity"] is False
 
-    # Normal regime
-    normal_pairs = [
+    # 9. Relative slow-regime detection (11.5 tok/s HTTP is normal, not false positive)
+    normal_http_pairs = [
         {
             "pair_index": 0,
             "arms": {
-                "mtp_off": {"requests": {"code-long-greedy": make_req(19.8, 7.0, 0.5, "aaa", 128, 100.0)}},
-                "mtp_on": {"requests": {"code-long-greedy": make_req(25.0, 5.6, 0.5, "aaa", 128, 120.0)}},
+                "mtp_off": {"requests": {"code-long-greedy": make_req(11.5, 11.1, 0.5, "aaa", 128, 100.0)}},
+                "mtp_on": {"requests": {"code-long-greedy": make_req(14.0, 9.2, 0.5, "aaa", 128, 115.0)}},
             },
         },
         {
             "pair_index": 1,
             "arms": {
-                "mtp_off": {"requests": {"code-long-greedy": make_req(20.0, 6.8, 0.4, "aaa", 128, 100.0)}},
-                "mtp_on": {"requests": {"code-long-greedy": make_req(26.0, 5.2, 0.4, "aaa", 128, 110.0)}},
+                "mtp_off": {"requests": {"code-long-greedy": make_req(11.2, 11.4, 0.5, "aaa", 128, 100.0)}},
+                "mtp_on": {"requests": {"code-long-greedy": make_req(13.8, 9.3, 0.5, "aaa", 128, 110.0)}},
             },
         },
     ]
-    agg = aggregate_pairs(normal_pairs, slow_regime_tps=15.0, slow_regime_min_tokens=32)
+    agg = aggregate_pairs(normal_http_pairs, slow_regime_ratio=0.75, slow_regime_tps=None, slow_regime_min_tokens=32)
     assert agg["regime"]["regime_classification"] == "normal_regime"
     w = agg["workloads"]["code-long-greedy"]
     assert w["all_exact_output_parity"] is True
+    assert w["all_answer_complete"] is True
     assert w["decode_ratio_on_over_off"]["count"] == 2
-    assert abs(w["decode_ratio_on_over_off"]["median"] - ((25.0 / 19.8 + 26.0 / 20.0) / 2.0)) < 1e-9
-    assert abs(w["read_amp_ratio_on_over_off"]["median"] - 1.15) < 1e-9
 
-    # Slow baseline -> suspend & diagnose
+    # Baseline drop 11.5 -> 7.5 (0.65 < 0.75) -> suspend & diagnose
     slow_base_pairs = [
         {
             "pair_index": 0,
             "arms": {
-                "mtp_off": {"requests": {"code-long-greedy": make_req(12.0, 11.0, 0.5, "aaa", 128, 100.0)}},
-                "mtp_on": {"requests": {"code-long-greedy": make_req(14.5, 9.0, 0.5, "aaa", 128, 110.0)}},
+                "mtp_off": {"requests": {"code-long-greedy": make_req(11.5, 11.1, 0.5, "aaa", 128, 100.0)}},
+                "mtp_on": {"requests": {"code-long-greedy": make_req(13.0, 9.8, 0.5, "aaa", 128, 110.0)}},
             },
-        }
+        },
+        {
+            "pair_index": 1,
+            "arms": {
+                "mtp_off": {"requests": {"code-long-greedy": make_req(7.5, 17.0, 0.5, "aaa", 128, 100.0)}},
+                "mtp_on": {"requests": {"code-long-greedy": make_req(9.0, 14.2, 0.5, "aaa", 128, 110.0)}},
+            },
+        },
     ]
-    cls_base = classify_campaign(slow_base_pairs, 15.0, 32)
+    cls_base = classify_campaign(slow_base_pairs, slow_regime_ratio=0.75, slow_regime_tps=None, slow_regime_min_tokens=32)
     assert cls_base["regime_classification"] == "slow_regime_baseline_diagnostic_required"
-    assert len(cls_base["slow_off_events"]) == 1 and len(cls_base["slow_on_events"]) == 1
+    assert len(cls_base["slow_control_events"]) == 1
 
-    # MTP-only slowdown -> retain as regression
+    # Candidate-only drop 11.5 -> 8.0 (0.70 < 0.75) -> retain as regression
     mtp_reg_pairs = [
         {
             "pair_index": 0,
             "arms": {
-                "mtp_off": {"requests": {"code-long-greedy": make_req(19.8, 7.0, 0.5, "aaa", 128, 100.0)}},
-                "mtp_on": {"requests": {"code-long-greedy": make_req(12.5, 10.5, 0.5, "aaa", 128, 160.0)}},
+                "mtp_off": {"requests": {"code-long-greedy": make_req(11.5, 11.1, 0.5, "aaa", 128, 100.0)}},
+                "mtp_on": {"requests": {"code-long-greedy": make_req(8.0, 16.0, 0.5, "aaa", 128, 160.0)}},
             },
         }
     ]
-    cls_reg = classify_campaign(mtp_reg_pairs, 15.0, 32)
+    cls_reg = classify_campaign(mtp_reg_pairs, slow_regime_ratio=0.75, slow_regime_tps=None, slow_regime_min_tokens=32)
     assert cls_reg["regime_classification"] == "mtp_regression_observed_retained"
-    assert cls_reg["slow_off_events"] == [] and len(cls_reg["slow_on_events"]) == 1
+    assert cls_reg["slow_control_events"] == [] and len(cls_reg["slow_candidate_events"]) == 1
+
+    # 10. three-way aggregation produces all three pairwise views
+    tw_pairs = [
+        {
+            "pair_index": 0,
+            "arms": {
+                "mtp_off": {"requests": {"prose-it-greedy": make_req(11.5, 11.1, 0.5, "aaa", 128, 100.0)}},
+                "mtp_adaptive": {"requests": {"prose-it-greedy": make_req(14.0, 9.2, 0.5, "aaa", 128, 110.0)}},
+                "mtp_full": {"requests": {"prose-it-greedy": make_req(13.0, 9.9, 0.5, "aaa", 128, 115.0)}},
+            },
+        }
+    ]
+    tw_agg = aggregate_pairs(tw_pairs, compare="three-way", slow_regime_ratio=0.75)
+    assert set(tw_agg["comparisons"].keys()) == {"adaptive_vs_off", "full_vs_off", "full_vs_adaptive"}
+    assert tw_agg["comparisons"]["full_vs_adaptive"]["prose-it-greedy"]["control_arm"] == "mtp_adaptive"
+    assert tw_agg["comparisons"]["full_vs_adaptive"]["prose-it-greedy"]["candidate_arm"] == "mtp_full"
 
     # Port-free check
     with socket.socket() as sock:
