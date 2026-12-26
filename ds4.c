@@ -63606,6 +63606,17 @@ struct ds4_session {
     float *qwen4_verify_logits;
     uint64_t qwen4_spec_cycles;
     uint64_t qwen4_spec_accepted;
+    uint64_t qwen4_spec_plain_cycles;
+    uint64_t qwen4_spec_depth2_cycles;
+    uint64_t qwen4_spec_depth3_cycles;
+    uint64_t qwen4_spec_second_proposed;
+    uint64_t qwen4_spec_second_accepted;
+    uint64_t qwen4_spec_emitted_tokens;
+    uint64_t qwen4_spec_draft_vocab_reduced;
+    uint64_t qwen4_spec_draft_vocab_full;
+    double qwen4_spec_draft_ms;
+    double qwen4_spec_verify_ms;
+    double qwen4_spec_restore_ms;
 #endif
     uint32_t glm_dense_cache_len;
     /* GLM MTP speculative state.  parent is the token that conditioned the
@@ -78296,12 +78307,72 @@ static bool qwen4_spec_force_accept(void) {
     return getenv("DS4_QWEN4_SPEC_FORCE_ACCEPT") != NULL;
 }
 
+static bool qwen4_req_timing_enabled(const ds4_session *s) {
+    static int env_on = -1;
+    if (env_on < 0) {
+        const char *env = getenv("DS4_KN_REQ_TELEMETRY");
+        env_on = (env && env[0] && strcmp(env, "0") != 0) ? 1 : 0;
+    }
+    return (s && s->engine && s->engine->glm_mtp_timing) || env_on != 0;
+}
+
+static void qwen4_note_draft_vocab(ds4_session *s) {
+    if (qwen4_mtp_draft_rows(&s->qwen4_graph) < DS4_N_VOCAB) {
+        s->qwen4_spec_draft_vocab_reduced++;
+    } else {
+        s->qwen4_spec_draft_vocab_full++;
+    }
+}
+
+static uint64_t qwen4_snapshot_set_bytes(const ds4_qwen4_gpu_graph *g,
+                                         ds4_gpu_tensor *const *state,
+                                         ds4_gpu_tensor *const *hist,
+                                         const ds4_gpu_tensor *ple,
+                                         const ds4_gpu_tensor *tail) {
+    (void)g;
+    if (!ple) return 0;
+    const uint64_t E = DS4_N_EMBD, hc = DS4_N_HC, hc_dim = E * hc;
+    const uint64_t conv_dim = DS4_N_LIN_CONV_DIM;
+    const uint64_t v_dim = (uint64_t)DS4_N_LIN_V_HEAD * DS4_N_LIN_HEAD_DIM;
+    const uint64_t state_n = v_dim * DS4_N_LIN_HEAD_DIM;
+    const uint64_t hist_n = (uint64_t)(DS4_N_LIN_CONV - 1u) * conv_dim;
+    uint64_t bytes = (uint64_t)(DS4_N_PLE_CONV - 1u) * DS4_N_PLE_NGRAM * hc_dim * sizeof(float);
+    if (tail) bytes += hc_dim * sizeof(float);
+    for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
+        if (state && state[il]) bytes += state_n * sizeof(float);
+        if (hist && hist[il]) bytes += hist_n * sizeof(float);
+    }
+    return bytes;
+}
+
+static uint64_t qwen4_session_mtp_extra_bytes(const ds4_session *s) {
+    if (!s) return 0;
+    const ds4_qwen4_gpu_graph *g = &s->qwen4_graph;
+    const uint64_t hc_dim = (uint64_t)DS4_N_EMBD * DS4_N_HC;
+    uint64_t bytes = 0;
+    if (g->mtp_R) bytes += 3u * hc_dim * sizeof(float);
+    if (g->mtp_tail_R) bytes += hc_dim * sizeof(float);
+    bytes += qwen4_snapshot_set_bytes(g, g->snap_lin_state, g->snap_lin_hist,
+                                      g->snap_ple_hist, g->snap_tail_R);
+    bytes += qwen4_snapshot_set_bytes(g, g->snap0_lin_state, g->snap0_lin_hist,
+                                      g->snap0_ple_hist, g->snap0_tail_R);
+    bytes += qwen4_snapshot_set_bytes(g, g->snap2_lin_state, g->snap2_lin_hist,
+                                      g->snap2_ple_hist, g->snap2_tail_R);
+    if (s->qwen4_verify_logits) bytes += 4u * (uint64_t)DS4_N_VOCAB * sizeof(float);
+    return bytes;
+}
+
 /* draft the token after `parent` from row `row` of the last forward, at idx */
 static void qwen4_session_draft(ds4_session *s, uint32_t row, int parent, uint32_t idx) {
     int d = -1;
     s->glm_mtp_have = 0;
-    if (qwen4_graph_mtp_step(&s->qwen4_graph, &s->engine->model, &s->engine->weights,
-                             row, parent, idx, true, NULL, &d)) {
+    const bool req_timing = qwen4_req_timing_enabled(s);
+    qwen4_note_draft_vocab(s);
+    const double draft_t0 = req_timing ? now_sec() : 0.0;
+    const bool drafted = qwen4_graph_mtp_step(&s->qwen4_graph, &s->engine->model, &s->engine->weights,
+                                              row, parent, idx, true, NULL, &d);
+    if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - draft_t0) * 1000.0;
+    if (drafted) {
         s->glm_mtp_draft = d;
         s->glm_mtp_parent = parent;
         s->glm_mtp_have = 1;
@@ -78388,12 +78459,16 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
         s->glm_mtp_have = 0;
         s->glm_mtp_have2 = false;
     }
+    const bool req_timing = qwen4_req_timing_enabled(s);
     if (!s->glm_mtp_have && accepted_cap >= 2 && pos && pos + 2u <= g->ctx_cap &&
         g->cap_tokens >= 2u && g->mtp_R && g->mtp_tail_valid && qwen4_graph_fused(g, 2u)) {
         ds4_gpu_tensor *R = g->R;
         g->R = g->mtp_tail_R;
         int draft = -1;
+        qwen4_note_draft_vocab(s);
+        const double draft_t0 = req_timing ? now_sec() : 0.0;
         const bool drafted = qwen4_graph_mtp_step(g, m, w, 0, first_token, pos - 1u, true, NULL, &draft);
+        if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - draft_t0) * 1000.0;
         g->R = R;
         if (drafted) {
             s->glm_mtp_parent = first_token;
@@ -78417,13 +78492,21 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
         const int parent = sample_argmax(s->logits, V);
         int draft = -1;
         s->glm_mtp_have2 = false;
-        if (qwen4_graph_mtp_step(&s->qwen4_graph, m, w, 0, parent, pos, true, NULL, &draft)) {
+        qwen4_note_draft_vocab(s);
+        const double draft_t0 = req_timing ? now_sec() : 0.0;
+        const bool drafted = qwen4_graph_mtp_step(&s->qwen4_graph, m, w, 0, parent, pos, true, NULL, &draft);
+        if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - draft_t0) * 1000.0;
+        if (drafted) {
             s->glm_mtp_draft = draft;
             s->glm_mtp_parent = parent;
             s->glm_mtp_have = 1;
             if (depth == 3 && pos + 2u <= g->ctx_cap) {
                 int draft2 = -1;
-                if (qwen4_graph_mtp_chain_step(&s->qwen4_graph, m, w, draft, pos + 1u, &draft2)) {
+                qwen4_note_draft_vocab(s);
+                const double chain_t0 = req_timing ? now_sec() : 0.0;
+                const bool chained = qwen4_graph_mtp_chain_step(&s->qwen4_graph, m, w, draft, pos + 1u, &draft2);
+                if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - chain_t0) * 1000.0;
+                if (chained) {
                     s->glm_mtp_draft2 = draft2;
                     s->glm_mtp_have2 = true;
                 }
@@ -78432,6 +78515,8 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
         if (qwen4_spec_trace()) {
             fprintf(stderr, "ds4: spec pos %u token %d plain\n", pos, first_token);
         }
+        s->qwen4_spec_plain_cycles++;
+        s->qwen4_spec_emitted_tokens += 1u;
         accepted[0] = first_token;
         return 1;
     }
@@ -78450,10 +78535,14 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
      * cannot serve that rewind, so save the pre-verify state first; without
      * it the rewind resets the recurrent state and the next eval replays
      * the whole kept context. */
-    g->snap0_valid = s->engine->dspark_exact_sampling &&
+    g->snap0_valid = false;
+    if (s->engine->dspark_exact_sampling &&
         (DS4_MODEL_VARIANT != DS4_VARIANT_QWEN4_35B || temperature > 0.0f) &&
-        qwen4_graph_ensure_snap0(g) &&
-        qwen4_graph_state_copy0(g, true);
+        qwen4_graph_ensure_snap0(g)) {
+        const double restore_t0 = req_timing ? now_sec() : 0.0;
+        g->snap0_valid = qwen4_graph_state_copy0(g, true);
+        if (req_timing) s->qwen4_spec_restore_ms += (now_sec() - restore_t0) * 1000.0;
+    }
     if (g->snap0_valid) memcpy(rows + (size_t)3u * V, s->logits, (size_t)V * sizeof(float));
     /* the recurrent kernels snapshot their state after row 0 (and row 1 for
      * the 3-row verify), so a rejected draft only needs the snapshot
@@ -78464,7 +78553,9 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     g->snap2_valid = false;
     g->verify_rows_exact = deep;
     ds4_gpu_qwen4_set_verify_rows_exact(deep);
+    const double verify_t0 = req_timing ? now_sec() : 0.0;
     const bool ok = qwen4_graph_forward_tokens(g, m, w, toks, T, rows, true);
+    if (req_timing) s->qwen4_spec_verify_ms += (now_sec() - verify_t0) * 1000.0;
     ds4_gpu_qwen4_set_verify_rows_exact(false);
     g->verify_rows_exact = false;
     g->snap_after_second = false;
@@ -78475,6 +78566,12 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
         return -1;
     }
     s->qwen4_spec_cycles++;
+    if (deep) {
+        s->qwen4_spec_depth3_cycles++;
+        s->qwen4_spec_second_proposed++;
+    } else {
+        s->qwen4_spec_depth2_cycles++;
+    }
     s->qwen4_rewound = false;
     token_vec_push(&s->checkpoint, first_token);
     s->checkpoint_valid = true;
@@ -78536,6 +78633,8 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
             sample_argmax(s->logits, V);
         bool have_next = false;
         int draft = -1;
+        qwen4_note_draft_vocab(s);
+        const double draft_t0 = req_timing ? now_sec() : 0.0;
         if (deep) {
             /* catch the predictor up over all three committed rows (the
              * speculative chain rows at pos and pos+1 are re-run with the
@@ -78549,19 +78648,26 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
             const int next_tokens[2] = {d, parent};
             have_next = qwen4_graph_mtp_steps(g, m, w, 0, next_tokens, 2u, pos, true, NULL, &draft);
         }
+        if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - draft_t0) * 1000.0;
         if (have_next) {
             s->glm_mtp_draft = draft;
             s->glm_mtp_parent = parent;
             s->glm_mtp_have = 1;
             if (depth == 3 && g->pos + 1u < g->ctx_cap) {
                 int draft2 = -1;
-                if (qwen4_graph_mtp_chain_step(g, m, w, draft, g->pos, &draft2)) {
+                qwen4_note_draft_vocab(s);
+                const double chain_t0 = req_timing ? now_sec() : 0.0;
+                const bool chained = qwen4_graph_mtp_chain_step(g, m, w, draft, g->pos, &draft2);
+                if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - chain_t0) * 1000.0;
+                if (chained) {
                     s->glm_mtp_draft2 = draft2;
                     s->glm_mtp_have2 = true;
                 }
             }
         }
         s->qwen4_spec_accepted++;
+        if (deep) s->qwen4_spec_second_accepted++;
+        s->qwen4_spec_emitted_tokens += deep ? 3u : 2u;
         accepted[0] = first_token;
         accepted[1] = d;
         if (deep) accepted[2] = d2;
@@ -78569,7 +78675,10 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     }
     if (accept && deep) {
         /* first draft accepted, second rejected: restore the row-1 snapshot */
-        if (!g->snap2_valid || !qwen4_graph_state_swap2(g)) {
+        const double restore_t0 = req_timing ? now_sec() : 0.0;
+        const bool restored2 = g->snap2_valid && qwen4_graph_state_swap2(g);
+        if (req_timing) s->qwen4_spec_restore_ms += (now_sec() - restore_t0) * 1000.0;
+        if (!restored2) {
             if (errlen) snprintf(err, errlen, "Qwen3.8 mtp: rejection restore failed");
             s->checkpoint_valid = false;
             return -1;
@@ -78580,27 +78689,41 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
         const int parent = sample_argmax(s->logits, V);
         const int next_tokens[2] = {d, parent};
         int draft = -1;
-        if (qwen4_graph_mtp_steps(g, m, w, 0, next_tokens, 2u, pos, true, NULL, &draft)) {
+        qwen4_note_draft_vocab(s);
+        const double draft_t0 = req_timing ? now_sec() : 0.0;
+        const bool drafted = qwen4_graph_mtp_steps(g, m, w, 0, next_tokens, 2u, pos, true, NULL, &draft);
+        if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - draft_t0) * 1000.0;
+        if (drafted) {
             s->glm_mtp_draft = draft;
             s->glm_mtp_parent = parent;
             s->glm_mtp_have = 1;
             if (depth == 3 && g->pos + 1u < g->ctx_cap) {
                 int draft2 = -1;
-                if (qwen4_graph_mtp_chain_step(g, m, w, draft, g->pos, &draft2)) {
+                qwen4_note_draft_vocab(s);
+                const double chain_t0 = req_timing ? now_sec() : 0.0;
+                const bool chained = qwen4_graph_mtp_chain_step(g, m, w, draft, g->pos, &draft2);
+                if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - chain_t0) * 1000.0;
+                if (chained) {
                     s->glm_mtp_draft2 = draft2;
                     s->glm_mtp_have2 = true;
                 }
             }
         }
         s->qwen4_spec_accepted++;
+        s->qwen4_spec_emitted_tokens += 2u;
         accepted[0] = first_token;
         accepted[1] = d;
         return 2;
     }
-    if (!g->snap_valid || !qwen4_graph_state_swap(g)) {
-        if (errlen) snprintf(err, errlen, "Qwen3.8 mtp: rejection restore failed");
-        s->checkpoint_valid = false;
-        return -1;
+    {
+        const double restore_t0 = req_timing ? now_sec() : 0.0;
+        const bool restored = g->snap_valid && qwen4_graph_state_swap(g);
+        if (req_timing) s->qwen4_spec_restore_ms += (now_sec() - restore_t0) * 1000.0;
+        if (!restored) {
+            if (errlen) snprintf(err, errlen, "Qwen3.8 mtp: rejection restore failed");
+            s->checkpoint_valid = false;
+            return -1;
+        }
     }
     if (replacement >= 0) {
         /* the residual sample stands in for the draft: run it from the restored state */
@@ -78611,6 +78734,7 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
         }
         token_vec_push(&s->checkpoint, replacement);
         qwen4_session_draft(s, 0, sample_argmax(s->logits, V), pos + 1u);
+        s->qwen4_spec_emitted_tokens += 2u;
         accepted[0] = first_token;
         accepted[1] = replacement;
         return 2;
@@ -78619,24 +78743,59 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     {
         const int parent = next_parent >= 0 ? next_parent : sample_argmax(s->logits, V);
         int draft = -1;
-        if (qwen4_graph_mtp_step(g, m, w, 0, parent, pos, true, NULL, &draft)) {
+        qwen4_note_draft_vocab(s);
+        const double draft_t0 = req_timing ? now_sec() : 0.0;
+        const bool drafted = qwen4_graph_mtp_step(g, m, w, 0, parent, pos, true, NULL, &draft);
+        if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - draft_t0) * 1000.0;
+        if (drafted) {
             s->glm_mtp_draft = draft;
             s->glm_mtp_parent = parent;
             s->glm_mtp_have = 1;
             if (depth == 3 && pos + 2u <= g->ctx_cap) {
                 int draft2 = -1;
-                if (qwen4_graph_mtp_chain_step(g, m, w, draft, pos + 1u, &draft2)) {
+                qwen4_note_draft_vocab(s);
+                const double chain_t0 = req_timing ? now_sec() : 0.0;
+                const bool chained = qwen4_graph_mtp_chain_step(g, m, w, draft, pos + 1u, &draft2);
+                if (req_timing) s->qwen4_spec_draft_ms += (now_sec() - chain_t0) * 1000.0;
+                if (chained) {
                     s->glm_mtp_draft2 = draft2;
                     s->glm_mtp_have2 = true;
                 }
             }
         }
     }
+    s->qwen4_spec_emitted_tokens += 1u;
     accepted[0] = first_token;
     return 1;
 }
 #endif
 #endif
+
+void ds4_session_qwen4_mtp_stats(ds4_session *s, ds4_qwen4_mtp_stats *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+#if !defined(DS4_NO_GPU) && defined(DS4_HAS_QWEN4_GPU)
+    if (s && ds4_session_is_qwen4(s)) {
+        out->verify_cycles = s->qwen4_spec_cycles;
+        out->plain_cycles = s->qwen4_spec_plain_cycles;
+        out->depth2_cycles = s->qwen4_spec_depth2_cycles;
+        out->depth3_cycles = s->qwen4_spec_depth3_cycles;
+        out->first_proposed = s->qwen4_spec_cycles;
+        out->first_accepted = s->qwen4_spec_accepted;
+        out->second_proposed = s->qwen4_spec_second_proposed;
+        out->second_accepted = s->qwen4_spec_second_accepted;
+        out->emitted_tokens = s->qwen4_spec_emitted_tokens;
+        out->draft_vocab_reduced = s->qwen4_spec_draft_vocab_reduced;
+        out->draft_vocab_full = s->qwen4_spec_draft_vocab_full;
+        out->draft_ms = s->qwen4_spec_draft_ms;
+        out->verify_ms = s->qwen4_spec_verify_ms;
+        out->restore_ms = s->qwen4_spec_restore_ms;
+        out->extra_graph_bytes = qwen4_session_mtp_extra_bytes(s);
+    }
+#else
+    (void)s;
+#endif
+}
 
 int ds4_session_glm_tp_spec_cycle(ds4_session *s, int token, int limit,
                                  char *err, size_t errlen) {
@@ -84617,6 +84776,7 @@ int ds4_sessions_eval_batch_speculative_argmax(ds4_decode_item *items, int count
             committed[i] = 1u;
             if (mem[i].n == 2u) {
                 s->qwen4_spec_cycles++;
+                s->qwen4_spec_depth2_cycles++;
                 const float *target = session_sampling_logits(s, rows, mem[i].tokens, 1);
                 const bool accept = sample_argmax(target, V) == mem[i].tokens[1] || qwen4_spec_force_accept();
                 qwen4_spec_note_first_draft(s, accept);
@@ -84636,6 +84796,7 @@ int ds4_sessions_eval_batch_speculative_argmax(ds4_decode_item *items, int count
                     }
                     memcpy(s->logits, rows, (size_t)V * sizeof(float));
                 }
+                s->qwen4_spec_emitted_tokens += committed[i];
                 if (qwen4_spec_trace()) {
                     fprintf(stderr, "ds4: spec batch pos %u token %d draft %d %s\n", pos0[i], mem[i].tokens[0],
                             mem[i].tokens[1], accept ? "accept" : "reject");
