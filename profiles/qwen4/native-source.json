@@ -1,13 +1,13 @@
 {
   "files": {
     "Makefile": "5f686be486f68053a02aea565b68feb947d0e08e04ce13ceb3fc2d95b9276929",
-    "ds4.c": "a4e8c50f3efe65305adfb9b48085213e8cb541d0a8796324e3ae426ac876caea",
-    "ds4.h": "d49efd5d90995900c67b8ae905ecf8c23f8c32586d3e9f762168c1cd2cbeea78",
+    "ds4.c": "7efc5869f57deba938b43ed861e59ff6df3e053fcae383b6dfec853d01056fc8",
+    "ds4.h": "49fe9acadb2ebc075d2546ac5bcfdccbc46bda5067ea023d797959330a71947c",
     "ds4_bench.c": "d52c8190c04e0c07b65d0e67de992374040b60e40fd00aaf2af4c208b92432f0",
     "ds4_cli.c": "68606a43979a5171291b3a271644102cdec8d92b82fd6aef80398a87d34d4cc2",
     "ds4_gpu.h": "eb95f63b1d33fce40b4d0e94dfa571d7b1c36cfeb72dc31f80415761a82c3767",
     "ds4_metal.m": "d6fc441fad6dd919a54a79d9688c02f658c7c64b1e37362c6118b7ac1df8d763",
-    "ds4_server.c": "aeb5dab0ad747892dcf38ee67880db9ddea156d0df175829fd313bb1aeac9102",
+    "ds4_server.c": "e73b588f902dba00e642b27a0c5e0a2fb515cfca4d7da750a03f29a6a8b31ea1",
     "kn_qwen4_cache_policy.h": "e759b0db2e25b0007faee26b3a3828cbc38ae1f9baf761af055c23747d6a9a6f",
     "metal/qwen4.metal": "9121d4bb54ba816f21b5219e20692f0fa2607fc06619318fb9b65e33c644bde4"
   },

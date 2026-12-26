@@ -13599,7 +13599,9 @@ static ds4_qwen4_mtp_stats kn_mtp_stats_delta(const ds4_qwen4_mtp_stats *end,
     d.draft_vocab_full = kn_sat_sub_u64(end->draft_vocab_full, start->draft_vocab_full);
     d.draft_ms = kn_nonneg_sub_f64(end->draft_ms, start->draft_ms);
     d.verify_ms = kn_nonneg_sub_f64(end->verify_ms, start->verify_ms);
-    d.restore_ms = kn_nonneg_sub_f64(end->restore_ms, start->restore_ms);
+    d.snapshot_save_ms = kn_nonneg_sub_f64(end->snapshot_save_ms, start->snapshot_save_ms);
+    d.rollback_ms = kn_nonneg_sub_f64(end->rollback_ms, start->rollback_ms);
+    d.replay_ms = kn_nonneg_sub_f64(end->replay_ms, start->replay_ms);
     d.extra_graph_bytes = end->extra_graph_bytes;
     return d;
 }
@@ -13644,7 +13646,7 @@ static int kn_format_req_metrics_json(char *buf, size_t cap,
         "\"mtp\":{\"verify_cycles\":%llu,\"plain_cycles\":%llu,\"depth2_cycles\":%llu,\"depth3_cycles\":%llu,"
         "\"first_proposed\":%llu,\"first_accepted\":%llu,\"second_proposed\":%llu,\"second_accepted\":%llu,"
         "\"emitted_tokens\":%llu,\"draft_vocab_reduced\":%llu,\"draft_vocab_full\":%llu,"
-        "\"draft_ms\":%.3f,\"verify_ms\":%.3f,\"restore_ms\":%.3f,\"extra_graph_bytes\":%llu},"
+        "\"draft_ms\":%.3f,\"verify_ms\":%.3f,\"snapshot_save_ms\":%.3f,\"rollback_ms\":%.3f,\"replay_ms\":%.3f,\"extra_graph_bytes\":%llu},"
         "\"moe_prefill\":{\"layer_visits\":%llu,\"total_selections\":%llu,\"unique_experts\":%llu,"
         "\"hits\":%llu,\"extra_batch_hits\":%llu,\"misses\":%llu,\"evictions\":%llu,"
         "\"overflow_views\":%llu,\"pread_bytes\":%llu,\"pread_ms\":%.3f},"
@@ -13667,7 +13669,7 @@ static int kn_format_req_metrics_json(char *buf, size_t cap,
         (unsigned long long)mtp->emitted_tokens,
         (unsigned long long)mtp->draft_vocab_reduced,
         (unsigned long long)mtp->draft_vocab_full,
-        mtp->draft_ms, mtp->verify_ms, mtp->restore_ms,
+        mtp->draft_ms, mtp->verify_ms, mtp->snapshot_save_ms, mtp->rollback_ms, mtp->replay_ms,
         (unsigned long long)mtp->extra_graph_bytes,
         (unsigned long long)moe_prefill->layer_visits,
         (unsigned long long)moe_prefill->total_selections,
@@ -22832,7 +22834,9 @@ static void test_kn_req_metrics_deltas_and_json_format(void) {
     m0.draft_vocab_full = 2;
     m0.draft_ms = 100.0;
     m0.verify_ms = 500.0;
-    m0.restore_ms = 5.0;
+    m0.snapshot_save_ms = 3.0;
+    m0.rollback_ms = 2.0;
+    m0.replay_ms = 10.0;
     m1 = m0;
     m1.verify_cycles = 25;
     m1.plain_cycles = 1;
@@ -22847,7 +22851,9 @@ static void test_kn_req_metrics_deltas_and_json_format(void) {
     m1.draft_vocab_full = 6;
     m1.draft_ms = 250.5;
     m1.verify_ms = 1200.25;
-    m1.restore_ms = 12.5;
+    m1.snapshot_save_ms = 7.25;
+    m1.rollback_ms = 4.5;
+    m1.replay_ms = 22.75;
     m1.extra_graph_bytes = 70778880;
     const ds4_qwen4_mtp_stats md = kn_mtp_stats_delta(&m1, &m0);
     TEST_ASSERT(md.verify_cycles == 15);
@@ -22861,6 +22867,9 @@ static void test_kn_req_metrics_deltas_and_json_format(void) {
     TEST_ASSERT(md.emitted_tokens == 29);
     TEST_ASSERT(md.draft_vocab_reduced == 12);
     TEST_ASSERT(md.draft_vocab_full == 4);
+    TEST_ASSERT(md.snapshot_save_ms == 4.25);
+    TEST_ASSERT(md.rollback_ms == 2.5);
+    TEST_ASSERT(md.replay_ms == 12.75);
     TEST_ASSERT(md.extra_graph_bytes == 70778880);
 
     ds4_stream_expert_stats s0 = {0}, s1 = {0}, s2 = {0};
@@ -22913,7 +22922,11 @@ static void test_kn_req_metrics_deltas_and_json_format(void) {
     TEST_ASSERT(strncmp(out, "kn-req-metrics {\"req_id\":\"chatcmpl-test\",", 41) == 0);
     TEST_ASSERT(strstr(out, "\"extra_batch_hits\":1760") != NULL);
     TEST_ASSERT(strstr(out, "\"second_accepted\":2") != NULL);
+    TEST_ASSERT(strstr(out, "\"snapshot_save_ms\":4.250") != NULL);
+    TEST_ASSERT(strstr(out, "\"rollback_ms\":2.500") != NULL);
+    TEST_ASSERT(strstr(out, "\"replay_ms\":12.750") != NULL);
     TEST_ASSERT(strstr(out, "\"cache_budget\":701") != NULL);
+    server_log(DS4_LOG_GENERATION, "%s", out);
 }
 
 static void test_kv_cache_eviction_keeps_aligned_continued_frontiers(void) {

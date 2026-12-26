@@ -63616,7 +63616,9 @@ struct ds4_session {
     uint64_t qwen4_spec_draft_vocab_full;
     double qwen4_spec_draft_ms;
     double qwen4_spec_verify_ms;
-    double qwen4_spec_restore_ms;
+    double qwen4_spec_snapshot_save_ms;
+    double qwen4_spec_rollback_ms;
+    double qwen4_spec_replay_ms;
 #endif
     uint32_t glm_dense_cache_len;
     /* GLM MTP speculative state.  parent is the token that conditioned the
@@ -78564,9 +78566,9 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     if (s->engine->dspark_exact_sampling &&
         (DS4_MODEL_VARIANT != DS4_VARIANT_QWEN4_35B || temperature > 0.0f) &&
         qwen4_graph_ensure_snap0(g)) {
-        const double restore_t0 = req_timing ? now_sec() : 0.0;
+        const double snap_t0 = req_timing ? now_sec() : 0.0;
         g->snap0_valid = qwen4_graph_state_copy0(g, true);
-        if (req_timing) s->qwen4_spec_restore_ms += (now_sec() - restore_t0) * 1000.0;
+        if (req_timing) s->qwen4_spec_snapshot_save_ms += (now_sec() - snap_t0) * 1000.0;
     }
     if (g->snap0_valid) memcpy(rows + (size_t)3u * V, s->logits, (size_t)V * sizeof(float));
     /* the recurrent kernels snapshot their state after row 0 (and row 1 for
@@ -78700,9 +78702,9 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     }
     if (accept && deep) {
         /* first draft accepted, second rejected: restore the row-1 snapshot */
-        const double restore_t0 = req_timing ? now_sec() : 0.0;
+        const double rollback_t0 = req_timing ? now_sec() : 0.0;
         const bool restored2 = g->snap2_valid && qwen4_graph_state_swap2(g);
-        if (req_timing) s->qwen4_spec_restore_ms += (now_sec() - restore_t0) * 1000.0;
+        if (req_timing) s->qwen4_spec_rollback_ms += (now_sec() - rollback_t0) * 1000.0;
         if (!restored2) {
             if (errlen) snprintf(err, errlen, "Qwen3.8 mtp: rejection restore failed");
             s->checkpoint_valid = false;
@@ -78741,9 +78743,9 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
         return 2;
     }
     {
-        const double restore_t0 = req_timing ? now_sec() : 0.0;
+        const double rollback_t0 = req_timing ? now_sec() : 0.0;
         const bool restored = g->snap_valid && qwen4_graph_state_swap(g);
-        if (req_timing) s->qwen4_spec_restore_ms += (now_sec() - restore_t0) * 1000.0;
+        if (req_timing) s->qwen4_spec_rollback_ms += (now_sec() - rollback_t0) * 1000.0;
         if (!restored) {
             if (errlen) snprintf(err, errlen, "Qwen3.8 mtp: rejection restore failed");
             s->checkpoint_valid = false;
@@ -78752,7 +78754,10 @@ static int ds4_session_qwen4_spec_cycle(ds4_session *s, int first_token, float t
     }
     if (replacement >= 0) {
         /* the residual sample stands in for the draft: run it from the restored state */
-        if (!qwen4_graph_forward_token(g, m, w, replacement, s->logits)) {
+        const double replay_t0 = req_timing ? now_sec() : 0.0;
+        const bool replayed = qwen4_graph_forward_token(g, m, w, replacement, s->logits);
+        if (req_timing) s->qwen4_spec_replay_ms += (now_sec() - replay_t0) * 1000.0;
+        if (!replayed) {
             if (errlen) snprintf(err, errlen, "Qwen3.8 mtp: replacement replay failed");
             s->checkpoint_valid = false;
             return -1;
@@ -78814,7 +78819,9 @@ void ds4_session_qwen4_mtp_stats(ds4_session *s, ds4_qwen4_mtp_stats *out) {
         out->draft_vocab_full = s->qwen4_spec_draft_vocab_full;
         out->draft_ms = s->qwen4_spec_draft_ms;
         out->verify_ms = s->qwen4_spec_verify_ms;
-        out->restore_ms = s->qwen4_spec_restore_ms;
+        out->snapshot_save_ms = s->qwen4_spec_snapshot_save_ms;
+        out->rollback_ms = s->qwen4_spec_rollback_ms;
+        out->replay_ms = s->qwen4_spec_replay_ms;
         out->extra_graph_bytes = qwen4_session_mtp_extra_bytes(s);
     }
 #else

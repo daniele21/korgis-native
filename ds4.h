@@ -650,7 +650,9 @@ typedef struct {
     uint64_t draft_vocab_full;
     double draft_ms;
     double verify_ms;
-    double restore_ms;
+    double snapshot_save_ms;
+    double rollback_ms;
+    double replay_ms;
     uint64_t extra_graph_bytes;
 } ds4_qwen4_mtp_stats;
 void ds4_session_qwen4_mtp_stats(ds4_session *s, ds4_qwen4_mtp_stats *out);
