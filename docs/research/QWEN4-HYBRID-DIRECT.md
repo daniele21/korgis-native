@@ -122,3 +122,16 @@ pressione 1, testo identico. Non è qualificazione: due giri, rumore alto,
 memoria wired non campionata dal runner HTTP. Prossimo passo:
 conferma a quattro giri con `hybrid12`, poi selezione dei layer basata sui
 miss (L14, L18, L13, L22, L12...) con prompt di calibrazione separati.
+
+## Stop di `hybrid12` (2026-12-26, `59b6782`)
+
+Il `probe --profiles hybrid12` (+5,06 GiB diretti, piano 7,86 + 5,06 GiB) si è
+fermato per pressione 2 dopo circa 38 s, durante il warmup e prima di ogni
+richiesta misurata. Swap invariato. Su questo host, con 3,4–4,1 GiB di swap
+già occupati dal sistema, 12 layer diretti pageable non sono ammissibili con
+pressione 1. Non ripetere la stessa configurazione. Una prova futura deve
+cambiare un fattore, ad esempio ridurre la cache dinamica in proporzione o
+usare la selezione dei layer basata sui miss con meno byte diretti.
+
+La riga `ds4: memory: ... planned` ora include `+ direct layers` (prima
+riportava 7,86 GiB anche con layer diretti).

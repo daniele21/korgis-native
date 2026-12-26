@@ -45081,6 +45081,9 @@ static void ds4_engine_print_startup_memory(
     total = ds4_add_sat_u64(total, resident_model_bytes);
     total = ds4_add_sat_u64(total, dynamic_expert_cache_bytes);
     total = ds4_add_sat_u64(total, expert_reserved_bytes);
+    /* KN hybrid direct routed bytes are wired while in use (measured on M6). */
+    const uint64_t qwen4_direct_bytes = e->qwen4_direct_layers ? e->ssd_streaming_full_layer_bytes : 0;
+    total = ds4_add_sat_u64(total, qwen4_direct_bytes);
     total = ds4_add_sat_u64(total, e->tp.dspark_split_bytes);
     const uint64_t ds41_drafter_bytes = e->dspark && e->dspark_weights.v41 ?
         ds4_add_sat_u64(e->mtp_model.size, UINT64_C(64) << 20) : 0;
@@ -45109,6 +45112,11 @@ static void ds4_engine_print_startup_memory(
         fprintf(stderr,
                 " + prefill expert reserve %.2f GiB",
                 ds4_bytes_to_gib(expert_reserved_bytes));
+    }
+    if (qwen4_direct_bytes != 0) {
+        fprintf(stderr,
+                " + direct layers %.2f GiB",
+                ds4_bytes_to_gib(qwen4_direct_bytes));
     }
     if (e->tp.dspark_split_bytes != 0) {
         fprintf(stderr,
