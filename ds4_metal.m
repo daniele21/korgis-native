@@ -776,6 +776,11 @@ static uint32_t g_stream_expert_cache_entry_count;
 static uint32_t g_stream_expert_cache_budget_override;
 static uint64_t g_stream_expert_cache_hits;
 static uint64_t g_stream_expert_cache_misses;
+static uint64_t g_stream_expert_cache_layer_visits;
+static uint64_t g_stream_expert_cache_total_selections;
+static uint64_t g_stream_expert_cache_unique_experts;
+static uint64_t g_stream_expert_cache_extra_batch_hits;
+static uint64_t g_stream_expert_cache_overflow_views;
 static uint64_t g_stream_expert_cache_evictions;
 static uint64_t g_stream_expert_cache_wraps;
 static uint64_t g_stream_expert_cache_clock;
@@ -4834,6 +4839,23 @@ void ds4_gpu_bench_cache_stats(const char *phase) {
             (unsigned long long)g_stream_expert_cache_evictions,
             (unsigned long long)g_stream_expert_cache_pread_bytes,
             (unsigned long long)g_stream_expert_cache_mlock_failures);
+}
+
+void ds4_gpu_stream_expert_stats_snapshot(ds4_gpu_stream_expert_stats *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->layer_visits = g_stream_expert_cache_layer_visits;
+    out->total_selections = g_stream_expert_cache_total_selections;
+    out->unique_experts = g_stream_expert_cache_unique_experts;
+    out->hits = g_stream_expert_cache_hits;
+    out->extra_batch_hits = g_stream_expert_cache_extra_batch_hits;
+    out->misses = g_stream_expert_cache_misses;
+    out->evictions = g_stream_expert_cache_evictions;
+    out->overflow_views = g_stream_expert_cache_overflow_views;
+    out->pread_bytes = g_stream_expert_cache_pread_bytes;
+    out->pread_ms = g_stream_expert_cache_pread_ms;
+    out->resident_entries = g_stream_expert_cache_entry_count;
+    out->cache_budget = ds4_gpu_stream_expert_cache_configured_budget();
 }
 
 void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes) {
@@ -15729,6 +15751,11 @@ static void ds4_gpu_stream_expert_cache_clear_all(int reset_stats) {
     if (reset_stats) {
         g_stream_expert_cache_hits = 0;
         g_stream_expert_cache_misses = 0;
+        g_stream_expert_cache_layer_visits = 0;
+        g_stream_expert_cache_total_selections = 0;
+        g_stream_expert_cache_unique_experts = 0;
+        g_stream_expert_cache_extra_batch_hits = 0;
+        g_stream_expert_cache_overflow_views = 0;
         g_stream_expert_cache_evictions = 0;
         g_stream_expert_cache_wraps = 0;
         g_stream_expert_cache_clock = 0;
@@ -18528,6 +18555,11 @@ static int ds4_gpu_stream_expert_cache_prepare_selected_batch(
                 } else {
                     g_stream_expert_cache_hits += extra_uses;
                 }
+                if (g_stream_expert_cache_extra_batch_hits > UINT64_MAX - extra_uses) {
+                    g_stream_expert_cache_extra_batch_hits = UINT64_MAX;
+                } else {
+                    g_stream_expert_cache_extra_batch_hits += extra_uses;
+                }
                 if (g_stream_expert_cache_layer_hits[layer] >
                     UINT64_MAX - extra_uses) {
                     g_stream_expert_cache_layer_hits[layer] = UINT64_MAX;
@@ -18573,6 +18605,26 @@ static int ds4_gpu_stream_expert_cache_prepare_selected_batch(
         return 0;
     }
     *unique_out = *n_resources + view_served;
+    if (unique_count != 0) {
+        g_stream_expert_cache_layer_visits++;
+        if (g_stream_expert_cache_total_selections > UINT64_MAX - n_ids) {
+            g_stream_expert_cache_total_selections = UINT64_MAX;
+        } else {
+            g_stream_expert_cache_total_selections += n_ids;
+        }
+        if (g_stream_expert_cache_unique_experts > UINT64_MAX - unique_count) {
+            g_stream_expert_cache_unique_experts = UINT64_MAX;
+        } else {
+            g_stream_expert_cache_unique_experts += unique_count;
+        }
+    }
+    if (view_served != 0) {
+        if (g_stream_expert_cache_overflow_views > UINT64_MAX - view_served) {
+            g_stream_expert_cache_overflow_views = UINT64_MAX;
+        } else {
+            g_stream_expert_cache_overflow_views += view_served;
+        }
+    }
     if (view_served != 0 &&
         ds4_gpu_stream_expert_timing_summary_enabled()) {
         fprintf(stderr,

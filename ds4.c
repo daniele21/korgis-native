@@ -75886,6 +75886,31 @@ void ds4_engine_bench_cache_stats(ds4_engine *e, const char *phase) {
 #endif
 }
 
+void ds4_engine_stream_expert_stats(ds4_engine *e, ds4_stream_expert_stats *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+#if defined(__APPLE__) && !defined(DS4_NO_GPU)
+    if (e) {
+        ds4_gpu_stream_expert_stats snap = {0};
+        ds4_gpu_stream_expert_stats_snapshot(&snap);
+        out->layer_visits = snap.layer_visits;
+        out->total_selections = snap.total_selections;
+        out->unique_experts = snap.unique_experts;
+        out->hits = snap.hits;
+        out->extra_batch_hits = snap.extra_batch_hits;
+        out->misses = snap.misses;
+        out->evictions = snap.evictions;
+        out->overflow_views = snap.overflow_views;
+        out->pread_bytes = snap.pread_bytes;
+        out->pread_ms = snap.pread_ms;
+        out->resident_entries = snap.resident_entries;
+        out->cache_budget = snap.cache_budget;
+    }
+#else
+    (void)e;
+#endif
+}
+
 int ds4_engine_power(ds4_engine *e) {
     return e ? e->power_percent : 100;
 }

@@ -654,6 +654,21 @@ typedef struct {
     uint64_t extra_graph_bytes;
 } ds4_qwen4_mtp_stats;
 void ds4_session_qwen4_mtp_stats(ds4_session *s, ds4_qwen4_mtp_stats *out);
+typedef struct {
+    uint64_t layer_visits;
+    uint64_t total_selections;
+    uint64_t unique_experts;
+    uint64_t hits;
+    uint64_t extra_batch_hits;
+    uint64_t misses;
+    uint64_t evictions;
+    uint64_t overflow_views;
+    uint64_t pread_bytes;
+    double pread_ms;
+    uint32_t resident_entries;
+    uint32_t cache_budget;
+} ds4_stream_expert_stats;
+void ds4_engine_stream_expert_stats(ds4_engine *e, ds4_stream_expert_stats *out);
 const ds4_tokens *ds4_session_tokens(ds4_session *s);
 
 /* Low-level graph slice entry points used by distributed inference.  The
