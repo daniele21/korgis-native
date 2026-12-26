@@ -1,6 +1,6 @@
 # Qwen4 su Mac mini M6 32 GiB | Confronto HTTP tra tre motori
 
-KN-06/07/21/22 · Esperimento locale. Il confronto a 2 GiB è in attesa di misure sul Mac.
+KN-06/07/21/22 · Esperimento locale. Il [confronto a 2 GiB](QWEN4-M6-P01-STREAMING.md) è stato eseguito il 26 dicembre 2026. Per riprodurlo usare il commit `19fe11a`.
 
 Confrontiamo il tempo necessario per ottenere la stessa risposta e il costo in
 memoria. Prima misuriamo quanto cambia ciascun motore attivando MTP. Poi
@@ -43,7 +43,7 @@ cd "$HOME/Personal/korgis-native" && (
   T=$(date +%Y%m%d-%H%M%S)
   W="$HOME/Personal/korgis-cross-$T"
   D="$HOME/Personal/korgis-native-results/cross-$T"
-  git worktree add --detach "$W" FETCH_HEAD
+  git worktree add --detach "$W" 19fe11afc23e4e2f5092d6f37a511922deab593d
   cd "$W"
   R=scripts/run-qwen4-cross-runtime.py
   echo "Worktree $W"
