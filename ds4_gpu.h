@@ -402,6 +402,7 @@ typedef struct ds4_gpu_stream_expert_stats {
     uint32_t cache_budget;
 } ds4_gpu_stream_expert_stats;
 void ds4_gpu_stream_expert_stats_snapshot(ds4_gpu_stream_expert_stats *out);
+void ds4_gpu_kn_layer_cost_report(const char *label);
 void ds4_gpu_set_streaming_expert_cache_expert_bytes(uint64_t bytes);
 int ds4_gpu_qwen4_conv_stream_rows_tensor(
         ds4_gpu_tensor *x, ds4_gpu_tensor *hist_pool,

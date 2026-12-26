@@ -29,8 +29,13 @@ DEFAULT_MODEL = Path.home() / "Personal/ds4-qwen4/gguf/Qwen4-35B-A3B-Q4_K-Routed
 RESULTS = Path.home() / "Personal/korgis-native-results"
 BUDGET = {"chat-it-short": 128, "code-long-greedy": 512,
           "prose-it-greedy": 384, "json-structured": 256}
-PROFILES = ("llama", "dwarfstar", "native", "static2", "dwarfstar_static2")
-STREAMED = {"static2": "native", "dwarfstar_static2": "dwarfstar"}
+# KN hybrid direct (experimental): static2 plus N trunk layers read in place.
+HYBRID = {"hybrid4": 4, "hybrid8": 8, "hybrid12": 12, "hybrid16": 16}
+BASE_PROFILES = ("llama", "dwarfstar", "native", "static2", "dwarfstar_static2")
+PROFILES = (*BASE_PROFILES, *HYBRID)
+STREAMED = {"static2": "native", "dwarfstar_static2": "dwarfstar", **{h: "native" for h in HYBRID}}
+NATIVE_STREAMED = ("static2", *HYBRID)
+HYBRID_LINE = re.compile(r"kn-hybrid-direct layers=(\d+) bytes=(\d+) gib=([0-9.]+) policy=(\w+) lock=(\w+)")
 DRAFT_LOG = re.compile(r"draft acceptance\s*=.*?\(\s*(\d+) accepted\s*/\s*(\d+) generated\)")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -163,8 +168,12 @@ def server_config(name, exe, model, port):
     else:
         if profile in STREAMED:
             flags = engine.profile_flags(model)
-            if profile == "static2":
+            if profile in NATIVE_STREAMED:
                 env.update({k: v for k, v in engine.profile_env().items() if k.startswith("DS4_")})
+                # Same per-layer cost telemetry in every native streamed arm.
+                env["DS4_KN_LAYER_COST"] = "1"
+            if profile in HYBRID:
+                flags += ["--ssd-streaming-full-layers", str(HYBRID[profile])]
             else:
                 # Upstream defaults to nine. Match the cap without injecting KN controls.
                 env[engine.THREADS] = str(engine.PROFILE["workers"]["count"])
@@ -172,7 +181,7 @@ def server_config(name, exe, model, port):
             flags = ["--metal", "-m", str(model), "--prefill-chunk", "128"]
         # Explicitly equal across both placement policies. Auto would change with streaming.
         env["DS4_QWEN4_MTP_PREFILL"] = "off"
-        if profile in ("native", "static2"):
+        if profile in ("native", *NATIVE_STREAMED):
             env["DS4_KN_REQ_TELEMETRY"] = "1"
         flags += ["--ctx", "4096", *http.mtp.mtp_flags("server", on)]
     return [str(exe), *flags, "--host", "127.0.0.1", "--port", str(port)], env
@@ -209,7 +218,7 @@ def measure(port, spec, check, log, name):
                validation=http.validate_workload_answer(spec["name"], x["content"])["pass"])
     if not x["has_visible_content"]:
         raise RuntimeError("missing visible answer")
-    if profile in ("native", "static2", "llama"):
+    if profile in ("native", "llama", *NATIVE_STREAMED):
         for i in range(31):
             with log.open("rb") as f:
                 f.seek(offset)
@@ -255,7 +264,16 @@ def check_server(name, raw):
         expected = engine.PROFILE["cache"]["effective_experts"]
         if not plans or any(p["cache_experts"] != expected for p in plans):
             raise RuntimeError(f"effective {profile} capacity mismatch, expected {expected} slots")
+        direct = HYBRID_LINE.findall(raw)
+        if profile in HYBRID:
+            if len(direct) != 1 or int(direct[0][0]) != HYBRID[profile] or direct[0][3] != "additive":
+                raise RuntimeError(f"{profile} direct layers not confirmed. Inspect server.log")
+        elif direct:
+            raise RuntimeError(f"unexpected direct layers in {profile}")
         return dict(plans[-1], expert_path="streaming",
+                    direct_layers=int(direct[0][0]) if direct else 0,
+                    direct_gib=float(direct[0][2]) if direct else 0.0,
+                    direct_lock=direct[0][4] if direct else None,
                     requested_pread_threads=engine.PROFILE["workers"]["count"],
                     vision_encoder_logged="Qwen4 built-in vision encoder" in raw)
     if plans or "Qwen SSD:" in raw:
@@ -286,7 +304,7 @@ def audit(name, raw, results, warm):
         observed = sum(x["metrics"]["mtp"]["verify_cycles"] for x in results.values())
         evidence = dict(scope="measured_requests", verify_cycles=observed,
                         first_accepted=sum(x["metrics"]["mtp"]["first_accepted"] for x in results.values()))
-        if profile == "static2":
+        if profile in NATIVE_STREAMED:
             evidence["worker_audit"] = http.serve.worker_audit(raw)
             engine.audit_cache_policy(raw, "static")
     if (state == "on") != (observed > 0):
@@ -451,10 +469,12 @@ def summarize(report):
             if not metrics[name]["repeat_text"]:
                 summary["warnings"].append(f"{key} / {name} changed text across rounds")
             controls = ["llama_off", "llama_" + state, profile + "_off"]
-            if profile in ("native", "static2", "dwarfstar_static2"):
+            if profile in ("native", "dwarfstar_static2", *NATIVE_STREAMED):
                 controls.append("dwarfstar_" + state)
             if profile == "static2":
                 controls.extend(["native_" + state, "dwarfstar_static2_" + state])
+            if profile in HYBRID:
+                controls.extend(["static2_" + state, "native_" + state])
             for control in dict.fromkeys(controls):
                 if control in by_arm and control != name:
                     comparisons[f"{name}/{control}"] = comparison(by_arm[control], values)
@@ -477,12 +497,13 @@ def markdown(data):
                      f"{fmt(row['rss_peak_mib'])} | {mem.get('pressure_levels')} | {fmt(delta)} |")
     streamed = [r for r in data["runs"] if (r.get("backend") or {}).get("expert_path") == "streaming"]
     if streamed:
-        lines += ["", "| Round | Configuration | Expert slots | Staging GiB | Cache GiB | Requested pread threads | Vision logged |",
-                  "|---|---|---:|---:|---:|---:|---|"]
+        lines += ["", "| Round | Configuration | Expert slots | Staging GiB | Cache GiB | Direct layers | Direct GiB | Requested pread threads | Vision logged |",
+                  "|---|---|---:|---:|---:|---:|---:|---:|---|"]
         for row in streamed:
             p = row["backend"]
             lines.append(f"| {row['round']} | {row['name']} | {p['cache_experts']} | "
-                         f"{p['staging_gib']} | {p['cache_gib']} | {p['requested_pread_threads']} | "
+                         f"{p['staging_gib']} | {p['cache_gib']} | {p.get('direct_layers', 0)} | "
+                         f"{fmt(p.get('direct_gib', 0.0))} | {p['requested_pread_threads']} | "
                          f"{p['vision_encoder_logged']} |")
     for key, block in data.get("workloads", {}).items():
         lines.extend(["", "## " + key, "", "| Configuration | Client tok/s | Visible TTFT s | Total s | Complete |",

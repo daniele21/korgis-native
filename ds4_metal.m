@@ -1072,6 +1072,21 @@ static uint64_t g_stream_expert_cache_layer_last_hits[DS4_METAL_STREAM_EXPERT_CA
 static uint64_t g_stream_expert_cache_layer_last_misses[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
 static uint64_t g_stream_expert_cache_layer_last_evictions[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
 
+/* KN layer cost map (DS4_KN_LAYER_COST): CPU wall time spent inside the
+ * streamed Qwen MoE per layer, split into the entry GPU drain and the rest
+ * (router readback, cache lookup, reads, staging, encode). Bucket 0 holds
+ * decode/verify calls (<= 4 tokens), bucket 1 prefill. Off by default. */
+static int g_kn_layer_cost = -1;
+static uint64_t g_kn_lc_calls[2][DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
+static uint64_t g_kn_lc_tokens[2][DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
+static double g_kn_lc_wall_ms[2][DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
+static double g_kn_lc_sync_ms[2][DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
+
+static int kn_layer_cost_enabled(void) {
+    if (g_kn_layer_cost < 0) g_kn_layer_cost = getenv("DS4_KN_LAYER_COST") != NULL;
+    return g_kn_layer_cost;
+}
+
 enum { KN_W3B_WORDS = (DS4_METAL_STREAM_EXPERT_CACHE_MAX_EXPERT+63)/64 };
 static uint64_t kn_w3b_resident[DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER][KN_W3B_WORDS];
 
@@ -4839,6 +4854,29 @@ void ds4_gpu_bench_cache_stats(const char *phase) {
             (unsigned long long)g_stream_expert_cache_evictions,
             (unsigned long long)g_stream_expert_cache_pread_bytes,
             (unsigned long long)g_stream_expert_cache_mlock_failures);
+}
+
+void ds4_gpu_kn_layer_cost_report(const char *label) {
+    if (!kn_layer_cost_enabled()) return;
+    for (uint32_t l = 0; l < DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER; l++) {
+        if (!g_kn_lc_calls[0][l] && !g_kn_lc_calls[1][l] &&
+            !g_stream_expert_cache_layer_hits[l] && !g_stream_expert_cache_layer_misses[l]) continue;
+        fprintf(stderr,
+                "kn-layer-cost label=%s layer=%u dec_calls=%llu dec_tokens=%llu dec_wall_ms=%.3f dec_sync_ms=%.3f "
+                "pre_calls=%llu pre_tokens=%llu pre_wall_ms=%.3f pre_sync_ms=%.3f "
+                "hits=%llu misses=%llu evictions=%llu pread_bytes=%llu pread_ms=%.3f cached=%u\n",
+                label ? label : "", l,
+                (unsigned long long)g_kn_lc_calls[0][l], (unsigned long long)g_kn_lc_tokens[0][l],
+                g_kn_lc_wall_ms[0][l], g_kn_lc_sync_ms[0][l],
+                (unsigned long long)g_kn_lc_calls[1][l], (unsigned long long)g_kn_lc_tokens[1][l],
+                g_kn_lc_wall_ms[1][l], g_kn_lc_sync_ms[1][l],
+                (unsigned long long)g_stream_expert_cache_layer_hits[l],
+                (unsigned long long)g_stream_expert_cache_layer_misses[l],
+                (unsigned long long)g_stream_expert_cache_layer_evictions[l],
+                (unsigned long long)g_stream_expert_cache_layer_pread_bytes[l],
+                g_stream_expert_cache_layer_pread_ms[l],
+                g_stream_expert_cache_layer_count[l]);
+    }
 }
 
 void ds4_gpu_stream_expert_stats_snapshot(ds4_gpu_stream_expert_stats *out) {
@@ -53929,6 +53967,9 @@ int ds4_gpu_qwen4_moe_stream_tensor(
         }
     }
 
+    const int kn_lc = kn_layer_cost_enabled();
+    const double kn_t0 = kn_lc ? ds4_gpu_now_ms() : 0.0;
+    double kn_sync_ms = 0.0;
     int32_t *ids = malloc((size_t)n_ids * sizeof(*ids));
     if (!ids) return 0;
     qwen4_moe_half_pass half_pass = {0};
@@ -53953,6 +53994,7 @@ int ds4_gpu_qwen4_moe_stream_tensor(
     const int timing = ds4_gpu_stream_expert_timing_summary_enabled();
     double t0 = timing ? ds4_gpu_now_ms() : 0.0, sync_ms = 0.0, copy_ms = 0.0;
     int ok = ds4_gpu_synchronize();
+    if (kn_lc) kn_sync_ms = ds4_gpu_now_ms() - kn_t0;
     if (timing) { sync_ms = ds4_gpu_now_ms() - t0; t0 = ds4_gpu_now_ms(); }
     if (!ok) goto done;
     /* The row path cannot consume prefill shadows or unpacked Q8 weights.
@@ -54095,6 +54137,13 @@ done:
     free(ids);
     if (!had_batch && g_batch_cb && !ds4_gpu_end_commands()) ok = 0;
     if (had_batch && !g_batch_cb && !ds4_gpu_begin_commands()) ok = 0;
+    if (kn_lc) {
+        const uint32_t b = n_tokens <= 4u ? 0u : 1u;
+        g_kn_lc_calls[b][table->layer]++;
+        g_kn_lc_tokens[b][table->layer] += n_tokens;
+        g_kn_lc_wall_ms[b][table->layer] += ds4_gpu_now_ms() - kn_t0;
+        g_kn_lc_sync_ms[b][table->layer] += kn_sync_ms;
+    }
     return ok;
 }
 

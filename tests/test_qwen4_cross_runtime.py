@@ -33,6 +33,9 @@ else:
     print("ds4: Metal device Apple M6")
 if "--ssd-streaming" in sys.argv:
     print("Qwen SSD: 5.41 GiB static weights, 0.40 GiB graph reserve, 0.84 GiB staging, 701 cached experts (1.16 GiB)")
+if "--ssd-streaming-full-layers" in sys.argv:
+    n = int(sys.argv[sys.argv.index("--ssd-streaming-full-layers")+1])
+    print(f"kn-hybrid-direct layers={n} bytes={n*452984832} gib={n*0.422:.3f} policy=additive lock=pageable")
 if "--ssd-streaming" in sys.argv and native:
     print("kn-pool threads=4")
     for i in range(4):
@@ -117,12 +120,19 @@ class CrossRuntime(unittest.TestCase):
     @patch.dict(os.environ, {"DS4_QWEN4_MTP_DEPTH":"3", "LLAMA_ARG_SPEC_TYPE":"draft-simple"})
     def test_identity_and_modes(self):
         for name in bench.schedule(bench.PROFILES, 1)[0]:
+            hybrid = name.rsplit("_", 1)[0] in bench.HYBRID
             cmd, env = bench.server_config(name, "bin", "same.gguf", 18195)
             self.assertEqual(cmd[cmd.index("-m")+1], "same.gguf")
             self.assertNotIn("DS4_QWEN4_MTP_DEPTH", env)
             self.assertNotIn("LLAMA_ARG_SPEC_TYPE", env)
             self.assertNotIn("--ngrams-in-ram", cmd)
-            self.assertEqual("--ssd-streaming" in cmd, "static2" in name)
+            self.assertEqual("--ssd-streaming" in cmd, "static2" in name or hybrid)
+            self.assertEqual("--ssd-streaming-full-layers" in cmd, hybrid)
+            if hybrid:
+                self.assertEqual(int(cmd[cmd.index("--ssd-streaming-full-layers")+1]),
+                                 bench.HYBRID[name.rsplit("_", 1)[0]])
+                _, ref = bench.server_config("static2_" + name.rsplit("_", 1)[1], "bin", "same.gguf", 18195)
+                self.assertEqual(env, ref)
             if name.startswith("llama"):
                 self.assertIn("--no-cache-prompt", cmd)
                 self.assertEqual("draft-mtp" in cmd, name.endswith("_on"))
@@ -178,7 +188,7 @@ class CrossRuntime(unittest.TestCase):
             self.assertIsNone(entry["matched_complete_time_ratio"])
             self.assertEqual(entry["time_ratio"], [1.])
 
-    def campaign(self, mode, pressure=False, profiles=bench.PROFILES):
+    def campaign(self, mode, pressure=False, profiles=bench.BASE_PROFILES):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -240,6 +250,26 @@ class CrossRuntime(unittest.TestCase):
             self.assertEqual(set(block["paired"]), {
                 "static2_on/static2_off", "dwarfstar_static2_on/dwarfstar_static2_off",
                 "static2_on/dwarfstar_static2_on", "static2_off/dwarfstar_static2_off"})
+
+    def test_hybrid_pair(self):
+        data = self.campaign("screen", profiles=("static2", "hybrid4", "hybrid8"))
+        self.assertEqual(sum(len(x["results"]) for x in data["runs"]), 48)
+        for row in data["runs"]:
+            profile = row["name"].rsplit("_", 1)[0]
+            self.assertEqual(row["backend"]["cache_experts"], 701)
+            self.assertEqual(row["backend"]["direct_layers"], bench.HYBRID.get(profile, 0))
+            self.assertIn("worker_audit", row["mtp"])
+        self.assertIn("Direct layers", bench.markdown(data))
+        for block in data["workloads"].values():
+            self.assertIn("hybrid8_on/static2_on", block["paired"])
+            self.assertIn("hybrid4_off/static2_off", block["paired"])
+        with self.assertRaisesRegex(RuntimeError, "direct layers not confirmed"):
+            bench.check_server("hybrid4_on", "Metal device Apple M6 Qwen SSD: 5.41 GiB static weights, "
+                               "0.40 GiB graph reserve, 0.84 GiB staging, 701 cached experts (1.16 GiB)")
+        with self.assertRaisesRegex(RuntimeError, "unexpected direct layers"):
+            bench.check_server("static2_on", "Metal device Apple M6 Qwen SSD: 5.41 GiB static weights, "
+                               "0.40 GiB graph reserve, 0.84 GiB staging, 701 cached experts (1.16 GiB)\n"
+                               "kn-hybrid-direct layers=4 bytes=1 gib=1.688 policy=additive lock=pageable")
 
     def test_probe(self):
         data = self.campaign("probe")
