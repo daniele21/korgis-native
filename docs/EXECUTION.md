@@ -236,6 +236,37 @@ higher or swap growth over 64 MiB. No override or resident profiles in P0.1.
 
 Ten offline tests passed including the 32-request streaming screen and the
 80-request full matrix with synthetic subprocess servers. HTTP, MTP and
-profile self-tests passed. Physical P0.1 remains open. Review repeated
-static2 timing at matched workload and logical bytes before sizing a hybrid.
-Qwen4 currently rejects positive full-layer counts in SSD streaming mode.
+profile self-tests passed.
+
+**Physical P0.1 completed (strict, 2026-12-26, `19fe11a`):** `probe` `4/4` and
+`screen --rounds 2` `8/8` (`32` measured requests, `cached=0`, `pressure=[1]`,
+`swap_delta=0.00 MiB`, `Swapouts=0.00 GiB`) passed with `701` slots, `0.84 GiB`
+staging, `1.16 GiB` cache and `4` requested pread threads. Native skipped the
+`0.84 GiB` vision encoder (`Peak RSS 6967–7053 MiB` vs DwarfStar `7790–7912 MiB`,
+startup `0.32–0.33 s` vs `0.65–0.66 s`). Output hashes matched bitwise between
+`static2` and `dwarfstar_static2` across all four workloads (both MTP off/on);
+both engines shared the same `prose-it-greedy` off/on tie-break diff.
+With MTP off, `static2/dwarfstar_static2` decode ratios were `1.11x` (`chat-it-short`),
+`1.13x` (`code-long-greedy`), `1.04x` (`prose-it-greedy`) and `0.97x` (`json-structured`,
+`2/2` complete). With MTP on (`494` first accepted on both; `613` measured / `614` incl. warmup),
+`static2_on/dwarfstar_static2_on` beat upstream on all four medians: `1.01x` (`+0.78 ms/t`),
+`1.03x` (`+1.78 ms/t`), `1.08x` (`+5.24 ms/t`) and `1.05x` (`+3.28 ms/t`, `2/2` complete).
+Stability: `static2` had zero spread warnings (`1.000–1.077x`); `dwarfstar_static2_off`
+had two minor flags (`1.109x` chat, `1.122x` prose). Decision per P0.1 matrix:
+within the `±5%` band on MTP-on with `-0.84 GiB` RAM advantage and no regressions ->
+proceed to hybrid partial-layer residency (`--ssd-streaming-full-layers N` support on
+Qwen4 Metal, currently rejected by `ds4.c`) and slow-regime attribution.
+
+**Prior exploratory cross-runtime findings (2026-12-26, `3956785`, NOT qualification):**
+With `warning_override_exploratory` (level 2 allowed, level 4 still aborts),
+`probe` completed `8/8` (`native_on 41.53`, `dwarfstar_on 39.97`, `llama_on 31.96`,
+`native_off 25.38`, `llama_off 24.97`, `dwarfstar_off 22.81`, `static2_on 17.64`,
+`static2_off 12.91 tok/s`). In Round 1 of the exploratory screen (`24` requests,
+`cached=0`), `native_on` beat `llama_on` on all four workloads: `31.36 vs 30.12`
+(`chat-it-short`), `40.70 vs 36.85` (`code-long-greedy`), `33.84 vs 29.82`
+(`prose-it-greedy`) and `39.36 vs 37.05` (`json-structured`, `97` vs `102` tok, both
+valid/complete). Round 2 was not completed for resident arms because `dwarfstar_off`
+(R1) and `native_on` (R2) hit `pressure_level == 4` (critical) aborts.
+Per-request `kn-req-metrics` showed MTP saves nearly the same time per token in
+`native` (`-17.6 ms/t`) and `static2` (`-15.9 ms/t`) on `code-long-greedy`; the
+gap is the `~44.7 ms/t` streaming overhead not amortized by MTP.

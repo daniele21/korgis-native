@@ -1,6 +1,6 @@
 # Qwen4 su Mac mini M6 32 GiB | Confronto HTTP tra tre motori
 
-KN-06/07/21/22 · Esperimento locale. Il confronto a 2 GiB è in attesa di misure sul Mac.
+KN-06/07/21/22 · Esperimento locale. Confronto rigoroso P0.1 completato su M6 il 2026-12-26 (`19fe11a`).
 
 Confrontiamo il tempo necessario per ottenere la stessa risposta e il costo in
 memoria. Prima misuriamo quanto cambia ciascun motore attivando MTP. Poi
