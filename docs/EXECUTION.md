@@ -270,3 +270,16 @@ valid/complete). Round 2 was not completed for resident arms because `dwarfstar_
 Per-request `kn-req-metrics` showed MTP saves nearly the same time per token in
 `native` (`-17.6 ms/t`) and `static2` (`-15.9 ms/t`) on `code-long-greedy`; the
 gap is the `~44.7 ms/t` streaming overhead not amortized by MTP.
+
+## KN-28 · External dense discovery (2026-12-26)
+
+ACTIVE · Codex · `experiment/qwen38-dense-discovery` from `80d4920e69971705ecd4dd3ddd628cbd4b6e8c4d`.
+Independent operator tooling using KN-02/03 conventions. No native model support,
+Qwen4 changes, formal gate changes or runner dispatch. Hypothesis: an external
+Qwen3.8 27B backend or policy can improve paired decode by at least 25% or
+reduce replay TTFT on one M6. Exit: guarded, resumable two-prompt screen,
+offline tests and operator instructions. Confirm promising signals separately.
+
+[Runbook](research/QWEN38-DENSE-DISCOVERY.md) · Eight model-free tests pass
+on Linux with Python 3.12 including all eight simulated arms. Next step:
+operator screen on the physical Mac. No measured M6 result or promotion yet.
