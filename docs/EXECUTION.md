@@ -237,15 +237,36 @@ higher or swap growth over 64 MiB. No override or resident profiles in P0.1.
 Ten offline tests passed including the 32-request streaming screen and the
 80-request full matrix with synthetic subprocess servers. HTTP, MTP and
 profile self-tests passed. Physical P0.1 reached REVIEW on 2026-12-26 at `19fe11a`.
-The strict M6 probe and both streaming rounds completed. Qualification stays open.
+The strict M6 probe and both streaming rounds completed. See the
+[physical report](research/QWEN4-M6-P01-STREAMING.md) and
+[request data](research/QWEN4-M6-P01-STREAMING.csv). Qualification stays open.
 Qwen4 currently rejects positive full-layer counts in SSD streaming mode.
 
 ### Hybrid design · 2026-12-26
 
-KN-06/07/21/22 · ACTIVE · owner: benchmark coordinator on
+KN-06/07/21/22 · REVIEW · owner: benchmark coordinator on
 `experiment/qwen4-m6-hybrid` from `19fe11afc23e4e2f5092d6f37a511922deab593d`.
 Scope: paired P0.1 evidence, roadmap, execution ordering and Qwen4 Metal
 design only. Hypothesis: directly binding routed tensors for a fixed subset
 of trunk layers can reduce streaming waits under pressure 1. Exit this design
 step with a checked baseline, explicit mapping, budget and parity tests,
 a bounded canary and rejection criteria. No change to native defaults.
+
+[Hybrid design](research/QWEN4-M6-HYBRID.md) at `2cee07b`. Strict P0.1
+used DwarfStar `3386db40` and Native `19fe11a`. Four probes and 32 measured
+requests completed at pressure 1, with no observed swap growth or swapouts.
+All 16 cross-engine text pairs matched within MTP mode. With MTP on, Native
+used 3.34% less summed HTTP time, ranging from 6.10% in round 1 to 0.55% in
+round 2. Chat and code decode changed direction. Only JSON finished
+naturally. Track the JSON OFF slowdown and the code ON time to first token.
+
+| Task | State | Next action and exit |
+|---|---|---|
+| P0.2 repeatability | READY | Reproduce the same workload with fixed output and record logical bytes, timing, TTFT and pressure. Investigate max/min over 1.10. Suspend timing above 1.20. Add natural-stop controls and inspect the first Italian prose divergence. |
+| P1.1 offline placement | READY | Build the immutable Qwen4 span and admission plan with zero-layer parity, checked arithmetic and rejection tests. Keep the GLM path separate. |
+| P1.1 physical canary | BLOCKED | Requires the offline checks, graph dispatch and an exclusive M6. Verify N=1 in both MTP states before N=4 timing. Timing additionally requires stable P0.2 controls. |
+| P1.2 overlap | DEFERRED | Reopen only when P1.1 identifies an exposed wait and preserves correctness. |
+
+Only documentation and sanitized measurements changed on this design branch.
+The runtime still rejects positive Qwen4 full-layer counts. No Hybrid
+performance result, release qualification or activation is implied.
