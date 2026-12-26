@@ -313,7 +313,7 @@ def audit(name, raw, results, warm):
 
 
 def run_arm(args, arm, report, identity, guard, initial, *, specs=None,
-            direct_ids=None, supervised=False):
+            direct_ids=None, supervised=False, drain_overlap=False):
     name = arm["name"]
     profile = name.rsplit("_", 1)[0]
     source = STREAMED.get(profile, profile)
@@ -328,6 +328,10 @@ def run_arm(args, arm, report, identity, guard, initial, *, specs=None,
     http.port_free(args.port)
     reg.unchanged(args.model, identity)
     cmd, env = server_config(name, exe, args.model, args.port)
+    if drain_overlap:
+        if not supervised or name != "hybrid4_on" or direct_ids is not None:
+            raise ValueError("drain experiment expects the Hybrid4 MTP control")
+        env["DS4_KN_QWEN4_DRAIN_OVERLAP"] = "1"
     if direct_ids is not None:
         if HYBRID.get(profile) != len(direct_ids):
             raise ValueError("wrong number of selected layers")

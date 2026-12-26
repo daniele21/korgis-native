@@ -316,3 +316,19 @@ failure. Cap local build and paired discovery together at 25 minutes.
 for six discovery tests, eleven cross-runtime tests, native selector fixture,
 C syntax, manifest, engine and HTTP self-tests. Next step is an exclusive
 physical run on the M6. No Metal build, hardware result or default change.
+
+### KN-17/19/22 · Qwen4 entry drain overlap
+
+Quick Discovery integrated at `d4cc390591265cf7095f0b20774a88b5e17a5078`.
+Both screens completed, 24/24 requests. Smart4 did not reproduce its JSON
+gain. Stop layer ranking. Hybrid8 remains experimental.
+Owner Codex on `experiment/qwen4-drain-overlap`, same base. Offline experiment
+only. Hypothesis: preparing private address tables during router execution
+reduces total streamed decode time. Preserve full completion before readback
+and mutation. Compare identical Hybrid4 arms. Require equal output and
+effective budgets, pressure 1, and positive paired throughput on both cases
+before follow-up. No default activation or physical dispatch.
+
+[Entry drain protocol](research/QWEN4-DRAIN-OVERLAP.md). Offline PASS for
+2 host-control checks, 9 Quick Discovery tests and 11 cross-runtime tests.
+M6 build and timings pending. Do not infer a speedup from shorter waits.
