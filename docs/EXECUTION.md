@@ -213,7 +213,7 @@ static2 defaults or the frozen DwarfStar baseline. Test whether resident experts
 reduce the measured gap vs llama.cpp on matched greedy HTTP workloads, with
 and without verified MTP. Compare current upstream separately. Exit requires
 identified binaries, no hidden fallback, memory admission, paired evidence
-and separate review of truncation and output differences. The matched streaming comparison is pending.
+and separate review of truncation and output differences. P0.1 has physical screening evidence below.
 
 [Local runbook](research/QWEN4-M6-CROSS-RUNTIME.md) and runner `6f672cc`.
 The eight offline tests at `29c8081` passed, including 64 simulated SSE
@@ -236,6 +236,16 @@ higher or swap growth over 64 MiB. No override or resident profiles in P0.1.
 
 Ten offline tests passed including the 32-request streaming screen and the
 80-request full matrix with synthetic subprocess servers. HTTP, MTP and
-profile self-tests passed. Physical P0.1 remains open. Review repeated
-static2 timing at matched workload and logical bytes before sizing a hybrid.
+profile self-tests passed. Physical P0.1 reached REVIEW on 2026-12-26 at `19fe11a`.
+The strict M6 probe and both streaming rounds completed. Qualification stays open.
 Qwen4 currently rejects positive full-layer counts in SSD streaming mode.
+
+### Hybrid design · 2026-12-26
+
+KN-06/07/21/22 · ACTIVE · owner: benchmark coordinator on
+`experiment/qwen4-m6-hybrid` from `19fe11afc23e4e2f5092d6f37a511922deab593d`.
+Scope: paired P0.1 evidence, roadmap, execution ordering and Qwen4 Metal
+design only. Hypothesis: directly binding routed tensors for a fixed subset
+of trunk layers can reduce streaming waits under pressure 1. Exit this design
+step with a checked baseline, explicit mapping, budget and parity tests,
+a bounded canary and rejection criteria. No change to native defaults.
