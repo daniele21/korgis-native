@@ -11,7 +11,7 @@ import qwen4_mtp_research as mtp
 
 
 def main():
-    ds4_test_bin = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "ds4_test"
+    ds4_test_bin = (Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "ds4_test").resolve()
     proc = subprocess.run(
         [str(ds4_test_bin), "--server"],
         capture_output=True,
