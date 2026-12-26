@@ -91,3 +91,33 @@ Linux checks passed for the C selection fixture, complete SSE matrix with
 simulated servers, memory refusal retaining partial results, missing costs,
 parity and byte mismatch rejection, timeout including a TERM-resistant child,
 and existing cross-runtime controls. The Mac build and measurements remain open.
+
+## First M6 run (2026-12-27, `d8013fd`, exploratory)
+
+`complete_review_required`, 12/12 requests in 205.9 s including build,
+pressure 1 in every arm. Host was not quiet (browser, IDE and language
+server open; system swap ~4.6 GiB before start). Output hashes, lengths and
+input counts identical across Hybrid4, Smart4 and Hybrid8; JSON complete and
+valid. Peak system wired: Hybrid4/Smart4 11.2–11.3 GiB, Hybrid8 12.8 GiB.
+
+Calibration (two 96-token prompts, static2, MTP on) selected **L0, L13,
+L18, L39**. Per-cycle `rest` costs were flat: top ten layers 1.87–1.46 ms.
+
+| Case | Hybrid4 | Smart4 | Hybrid8 | Smart4 vs 4 (R1 / R2) | Smart4 vs 8 (R1 / R2) |
+|---|---:|---:|---:|---|---|
+| code 256 | 18.81 / 18.18 | 17.87 / 15.34 | 20.69 / 23.07 | −5.0% / −15.6% | −13.6% / −33.5% |
+| JSON 128 | 18.86 / 17.26 | 21.04 / 19.11 | 20.30 / 21.06 | +11.6% / +10.8% | +3.6% / −9.2% |
+
+Layer cost logs explain the split. With Smart4 the total streamed `rest`
+per verify cycle stayed equal to Hybrid4 (34.26 vs 34.24 ms in round 1):
+once L13/L18/L39 became direct, L1–L3 rose to the top of the cost list.
+Hybrid8 lowered it to 28.7 ms. The streamed cost is mostly a fixed
+per-layer overhead (entry drain, router readback, encode, about 1 ms per
+layer per cycle) with only a small miss-dependent part, so *how many* layers
+stream matters much more than *which*.
+
+**Decision (pre-registered thresholds).** Coding −10.3% vs Hybrid4 → red;
+JSON +11.2% vs Hybrid4 is not supported by the cost mechanism and coding
+contradicts it. Do not pursue cost-ranked layer selection further. Next:
+reduce the fixed per-layer streamed overhead (drain/readback/encode) so
+that every streamed layer gets cheaper, then revisit the memory/speed curve.

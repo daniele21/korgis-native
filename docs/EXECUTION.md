@@ -271,6 +271,13 @@ cycle of CPU work with the GPU idle; costliest layers L14, L18, L13, L39, L22, L
 Not qualification. Next: four-round confirmation incl. `hybrid12`, then miss-aware layer
 selection on held-out calibration prompts. [Details](research/QWEN4-HYBRID-DIRECT.md).
 
+**KN-17/19/22 Quick Discovery Smart4 (exploratory, 2026-12-27, `d8013fd`):** 12/12 requests in
+206 s, pressure 1, identical text. Calibration chose L0/L13/L18/L39. Smart4 vs Hybrid4 code −10.3%,
+JSON +11.2%; Hybrid8 best (code 21.88, JSON 20.68 tok/s median). Streamed per-cycle `rest` was
+unchanged by the selection (34.26 vs 34.24 ms): cost is a fixed ~1 ms per streamed layer, not
+layer-specific. Decision: stop cost-ranked selection; next reduce the fixed per-layer streamed
+overhead. [Details](research/QWEN4-QUICK-DISCOVERY.md#first-m6-run-2026-12-27-d8013fd-exploratory).
+
 **KN-17/19/22 hybrid direct four-round confirmation (exploratory, 2026-12-27, `c6a9137`):**
 Rounds 1–3 complete (`18` arms, `72` requests, pressure 1, identical text across profiles);
 round 4 stopped on a single pressure-2 sample at `hybrid8_on` with user apps active.
