@@ -21,7 +21,7 @@ join pending and owned commands. A split dispatch retains the tables in the
 existing transient pool through completion. A full hit may leave the tables
 unused. That extra work can make the candidate slower.
 
-## Future physical screen
+## Physical screen protocol
 
 Run only on the free, inventoried M6. Use the same GGUF and prerequisites as
 Quick Discovery. No other engines, no pressure override, no cache purge.
@@ -93,5 +93,14 @@ Linux checks passed for 22 tests plus engine and HTTP self-tests. Host
 dispatch and completion order use C spies, including preparation, pending
 and owned failure cases. Synthetic HTTP servers exercise activation,
 pressure stops, output checks and timeout. Isolated Objective-C fragments
-were syntax checked with Clang ARC using test declarations. Full Metal
-compilation and any throughput benefit remain unverified.
+were syntax checked with Clang ARC using test declarations. These offline checks alone cannot establish throughput.
+
+## Physical result on the Mac mini M6, 32 GiB
+
+The forced Hybrid4 ABBA run (run2-forced) completed eight requests in
+155.4 seconds. All 300 pressure samples were normal with no swapouts.
+Mean wait per call fell from 1,477 to 1,467 microseconds, while total
+streamed time per call increased from 2,880 to 2,925 microseconds.
+Paired decode changes were -0.5% for code and -7.1% for JSON.
+This small screen provides no evidence of an end-to-end benefit.
+Keep the experiment opt-in and stop this line of tuning.

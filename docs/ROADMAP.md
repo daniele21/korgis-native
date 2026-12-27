@@ -1,8 +1,8 @@
 # Technical roadmap
 
 Status: accepted technical direction / exploratory physical implementation in progress; formal qualification open  
-Last updated: 2026-12-25
-Scope: low-level, independently runnable Metal-first LLM inference engine. See [execution board](EXECUTION.md) for task status and dependencies. See [current project status](STATUS.md), [indexed research evidence](research/EVIDENCE-REGISTER.md), and [active P0 protocol](research/P0-QUALIFICATION.md) for experimental results and decisions. Current research priority and upstream intake: [M6 optimization plan](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md). The milestone gates below remain unchanged.
+Last updated: 2026-12-26
+Scope: low-level, independently runnable Metal-first LLM inference engine. See [execution board](EXECUTION.md) for task status and dependencies. See [current project status](STATUS.md), [indexed research evidence](research/EVIDENCE-REGISTER.md), and [active P0 protocol](research/P0-QUALIFICATION.md) for experimental results and decisions. Current research priority and upstream intake: [M6 optimization plan](research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md). For Qwen4 placement, follow the [P0.1 physical comparison](research/QWEN4-M6-P01-STREAMING.md) and [Hybrid design](research/QWEN4-M6-HYBRID.md). The milestone gates below remain unchanged.
 
 ## 1. Product and research boundary
 
@@ -50,6 +50,29 @@ Each experiment has a hypothesis, matched baseline, isolated change, correctness
 - Metal performance: profile compute vs DRAM vs I/O stalls; optimize the largest measured hotspot (command buffer overhead, fusion, SIMD/tile, scratch reuse). Keep reference path and equivalence tests.
 - Quantization: target high-frequency dense/output projections only after profiling, use independent calibration/quality split and exact GGUF lineage. An altered GGUF is a distinct profile; assess quality separately, not a pure engine A/B.
 - MTP: acceptance rate, draft/verify cost, exact sampling behavior and task-specific gains. Test enabled only after baseline is stable.
+
+### Qwen4 M6 placement decision (2026-12-26)
+
+Use Native `static2` as the local placement control. Preserve the frozen
+reference and the independent upstream comparison. P0.1 stayed at pressure
+1 for both engines. The 3.34% reduction in total measured HTTP time with MTP
+on varied by round. Only the JSON workload consistently finished. Keep the
+fixed budgets for throughput and add short, validated natural-stop tasks
+before drawing conclusions about time to a correct answer.
+
+1. **P0.2** Establish A/A variation with identical inputs, token sequences
+   and logical read counts. Investigate TTFT variation and the prose OFF/ON
+   divergence separately. Keep both MTP states in all subsequent comparisons.
+2. **P1.1** Prototype opt-in Qwen4 Metal access to all routed expert tensors
+   of a fixed trunk prefix. Leave the draft layer streamed and keep 701 slots
+   for remaining layers. Validate one direct layer before timing four.
+   File-backed Metal views can fault under streaming. Measure that cost
+   before considering dedicated copies. Treat 12–16 GiB as a planning range.
+3. **P1.2** Consider overlap only for remaining exposed waits. Require a
+   benefit in measured latency after accounting for the next barrier,
+   startup and final drain. Retain the existing path if the gain disappears.
+
+No new default, support claim, or change to the M1 acceptance criteria.
 
 ## 6. Expansion (M5–M6)
 

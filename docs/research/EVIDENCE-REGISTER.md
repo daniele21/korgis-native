@@ -37,3 +37,15 @@ P0-6A real-weight GEMV/reference-read comparison implemented, awaiting physical 
 ## Next upstream research (2026-12-25)
 
 [M6 upstream optimization plan](QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md): planned intake of exact NEON top-k, existing MTP qualification, SSD/Metal overlap and effective M6 dispatch audit; host attribution is the strict baseline blocker. Secondary replay/checkpoint and tokenizer research. Upstream third-party results are hypotheses, not Korgis-native/M6 evidence. No new physical results, quality pass or promotion recorded by this plan.
+
+## Qwen4 M6 streaming comparison (2026-12-26)
+
+[P0.1 report](QWEN4-M6-P01-STREAMING.md) · [Request measurements](QWEN4-M6-P01-STREAMING.csv) · [Runbook](QWEN4-M6-CROSS-RUNTIME.md) · [Hybrid proposal](QWEN4-M6-HYBRID.md)
+
+KN-06/07/21/22. Matched 2 GiB expert budget, four requested readers and
+701 effective slots. Strict probe 4/4, two mirrored rounds, 32 measured
+requests. Pressure 1 throughout, no observed swap growth or swapouts.
+Native used 3.34% less summed HTTP time with MTP on than upstream. Only
+the eight JSON answers finished naturally. Timing, memory and output
+hashes support further experiments. End-to-end quality and formal gates
+remain open. Keep the earlier warning-override campaigns separate.
