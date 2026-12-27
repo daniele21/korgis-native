@@ -316,3 +316,63 @@ failure. Cap local build and paired discovery together at 25 minutes.
 for six discovery tests, eleven cross-runtime tests, native selector fixture,
 C syntax, manifest, engine and HTTP self-tests. Next step is an exclusive
 physical run on the M6. No Metal build, hardware result or default change.
+
+### KN-17/19/22 · Qwen4 entry drain overlap
+
+Quick Discovery integrated at `d4cc390591265cf7095f0b20774a88b5e17a5078`.
+Both screens completed, 24/24 requests. Smart4 did not reproduce its JSON
+gain. Stop layer ranking. Hybrid8 remains experimental.
+Owner Codex on `experiment/qwen4-drain-overlap`, same base. Offline experiment
+only. Hypothesis: preparing private address tables during router execution
+reduces total streamed decode time. Preserve full completion before readback
+and mutation. Compare identical Hybrid4 arms. Require equal output and
+effective budgets, pressure 1, and positive paired throughput on both cases
+before follow-up. No default activation or physical dispatch.
+
+[Entry drain protocol](research/QWEN4-DRAIN-OVERLAP.md). Offline PASS for
+2 host-control checks, 9 Quick Discovery tests and 11 cross-runtime tests.
+M6 ABBA completed. No speedup observed. Keep overlap disabled by default.
+
+## KN-28 · External dense discovery (2026-12-26)
+
+ACTIVE · Codex · `experiment/qwen38-dense-discovery` from `80d4920e69971705ecd4dd3ddd628cbd4b6e8c4d`.
+Independent operator tooling using KN-02/03 conventions. No native model support,
+Qwen4 changes, formal gate changes or runner dispatch. Hypothesis: an external
+Qwen3.8 27B backend or policy can improve paired decode by at least 25% or
+reduce replay TTFT on one M6. Exit: guarded, resumable two-prompt screen,
+offline tests and operator instructions. Confirm promising signals separately.
+
+[Runbook](research/QWEN38-DENSE-DISCOVERY.md) · Eight model-free tests pass
+on Linux with Python 3.12 including all eight simulated arms. Next step:
+operator screen on the physical Mac. No measured M6 result or promotion yet.
+
+## Historical plan at 19fe11a (superseded by the experiments above)
+
+### Hybrid design · 2026-12-26
+
+KN-06/07/21/22 · REVIEW · owner: benchmark coordinator on
+`experiment/qwen4-m6-hybrid` from `19fe11afc23e4e2f5092d6f37a511922deab593d`.
+Scope: paired P0.1 evidence, roadmap, execution ordering and Qwen4 Metal
+design only. Hypothesis: directly binding routed tensors for a fixed subset
+of trunk layers can reduce streaming waits under pressure 1. Exit this design
+step with a checked baseline, explicit mapping, budget and parity tests,
+a bounded canary and rejection criteria. No change to native defaults.
+
+[Hybrid design](research/QWEN4-M6-HYBRID.md) at `2cee07b`. Strict P0.1
+used DwarfStar `3386db40` and Native `19fe11a`. Four probes and 32 measured
+requests completed at pressure 1, with no observed swap growth or swapouts.
+All 16 cross-engine text pairs matched within MTP mode. With MTP on, Native
+used 3.34% less summed HTTP time, ranging from 6.10% in round 1 to 0.55% in
+round 2. Chat and code decode changed direction. Only JSON finished
+naturally. Track the JSON OFF slowdown and the code ON time to first token.
+
+| Task | State | Next action and exit |
+|---|---|---|
+| P0.2 repeatability | READY | Reproduce the same workload with fixed output and record logical bytes, timing, TTFT and pressure. Investigate max/min over 1.10. Suspend timing above 1.20. Add natural-stop controls and inspect the first Italian prose divergence. |
+| P1.1 offline placement | READY | Build the immutable Qwen4 span and admission plan with zero-layer parity, checked arithmetic and rejection tests. Keep the GLM path separate. |
+| P1.1 physical canary | BLOCKED | Requires the offline checks, graph dispatch and an exclusive M6. Verify N=1 in both MTP states before N=4 timing. Timing additionally requires stable P0.2 controls. |
+| P1.2 overlap | DEFERRED | Reopen only when P1.1 identifies an exposed wait and preserves correctness. |
+
+Only documentation and sanitized measurements changed on this design branch.
+The runtime still rejects positive Qwen4 full-layer counts. No Hybrid
+performance result, release qualification or activation is implied.

@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path
 import signal
 import statistics
@@ -22,6 +23,7 @@ http = cross.http
 LIMIT = 25 * 60
 ORDER = ["hybrid4", "smart4", "hybrid8"]
 SCHEDULE = [ORDER, ORDER[::-1]]
+DRAIN_SCHEDULE = [["control", "overlap"], ["overlap", "control"]]
 CASES = {"coding": "code-long-greedy", "json": "json-structured"}
 CALIBRATION = [
     "Write a short Python example for merging overlapping calendar intervals with two tests.",
@@ -135,12 +137,43 @@ def validate(arm, reference):
             raise RuntimeError("direct byte mismatch")
 
 
+def drain_metrics(raw, enabled):
+    rows = re.findall(r"kn-drain enabled=([01]) eligible=(\d+) prepared=(\d+) consumed=(\d+) "
+                      r"setup_ms=([\d.]+) wait_ms=([\d.]+)\s*$", raw, re.M)
+    if len(rows) != 1:
+        raise RuntimeError("expected one shutdown drain record")
+    mode, eligible, prepared, consumed = map(int, rows[0][:4])
+    setup, wait = map(float, rows[0][4:])
+    if (mode != int(enabled) or eligible <= 0 or not math.isfinite(wait+setup)
+            or prepared != (eligible if enabled else 0) or not 0 <= consumed <= prepared
+            or (enabled and consumed == 0) or (not enabled and setup != 0)):
+        raise RuntimeError("drain activation or coverage mismatch")
+    costs = kn_layer_cost.parse(raw)
+    calls = sum(r["dec_calls"] for r in costs)
+    wall = sum(r["dec_wall_ms"] for r in costs)
+    sync = sum(r["dec_sync_ms"] for r in costs)
+    if calls < eligible or not 0 <= sync <= wall or not math.isfinite(wall):
+        raise RuntimeError("invalid drain cost evidence")
+    return dict(enabled=enabled, eligible=eligible, prepared=prepared, consumed=consumed,
+                wait_us=1000*wait/eligible, setup_us=1000*setup/eligible,
+                dec_calls=int(calls), entry_us=1000*sync/calls,
+                wall_us=1000*wall/calls, rest_us=1000*(wall-sync)/calls)
+
+
+def count_target(report):
+    return sum(map(len, report.get("schedule", SCHEDULE))) * len(report["cases"])
+
+
 def compare(report):
+    drain = report.get("drain_ab")
+    policies = DRAIN_SCHEDULE[0] if drain else ORDER
+    candidate = "overlap" if drain else "smart4"
+    controls = ("control",) if drain else ("hybrid4", "hybrid8")
     results = {(a["round"], a["policy"]): a["results"] for a in report["arms"] if a["round"]}
     tables = {}
     for case in report["limits"]:
-        values = {p: [results[i, p][case]["client_tps"] for i in (1, 2)] for p in ORDER}
-        pairs = {p: [a/b for a, b in zip(values["smart4"], values[p])] for p in ("hybrid4", "hybrid8")}
+        values = {p: [results[i, p][case]["client_tps"] for i in (1, 2)] for p in policies}
+        pairs = {p: [a/b for a, b in zip(values[candidate], values[p])] for p in controls}
         tables[case] = dict(tps=values, ratios=pairs, medians={k: statistics.median(v) for k,v in values.items()},
                             gain_pct={p: 100*(statistics.median(v)-1) for p,v in pairs.items()})
     return tables
@@ -173,7 +206,10 @@ def campaign(args, report):
     report["model"] = info
     specs = workloads(args)
     report["limits"] = {s["name"]: s["max_tokens"] for s in specs}
-    report["payloads"] = {s["name"]: http.payload(s) for s in calibration()+specs}
+    drain = report.get("drain_ab", False)
+    report["schedule"] = DRAIN_SCHEDULE if drain else SCHEDULE
+    prep = [] if drain else calibration()
+    report["payloads"] = {s["name"]: http.payload(s) for s in prep+specs}
     args.mode = "screen"
 
     def run(i, policy, name, cases, ids=None):
@@ -183,27 +219,36 @@ def campaign(args, report):
         guard.last = -math.inf
         stage(f"round {i} | {policy} | MTP on")
         cross.run_arm(args, arm, report, identity, guard, initial, specs=cases,
-                      direct_ids=ids, supervised=True)
+                      direct_ids=ids, supervised=True, drain_overlap=policy == "overlap")
         if i:
             raw = (args.out / f"{i:02d}-{policy}/server.log").read_text(errors="replace")
             streamed = {r["layer"] for r in kn_layer_cost.summarize(kn_layer_cost.parse(raw))
                         if r["layer"] < 40 and r["calls"]}
             if streamed != set(range(40)) - set(arm["backend"]["layer_ids"]):
                 raise RuntimeError("actual streamed layers differ from expected placement")
+            if drain:
+                arm["drain"] = drain_metrics(raw, policy == "overlap")
+                d = arm["drain"]
+                print(f"  wait {d['wait_us']:.1f} µs | streamed wall {d['wall_us']:.1f} µs/call "
+                      f"| tables used {d['consumed']}/{d['prepared']}", flush=True)
         cross.save(path, report)
         return arm
 
-    cal = run(0, "calibration", "static2_on", calibration())
-    validate(cal, None)
-    log = (args.out / "00-calibration/server.log").read_text(errors="replace")
-    ids, costs = select(log)
-    report.update(selected=ids, calibration_costs=costs)
-    print("Selected trunk layers:", ids, flush=True)
+    ids = None
+    if not drain:
+        cal = run(0, "calibration", "static2_on", prep)
+        validate(cal, None)
+        log = (args.out / "00-calibration/server.log").read_text(errors="replace")
+        ids, costs = select(log)
+        report.update(selected=ids, calibration_costs=costs)
+        print("Selected trunk layers:", ids, flush=True)
+    else:
+        report["selected"] = list(range(4))
     reference = None
-    for i, order in enumerate(SCHEDULE, 1):
+    for i, order in enumerate(report["schedule"], 1):
         for policy in order:
             smart = policy == "smart4"
-            arm = run(i, policy, "hybrid4_on" if smart else policy+"_on", specs, ids if smart else None)
+            arm = run(i, policy, "hybrid4_on" if smart or drain else policy+"_on", specs, ids if smart else None)
             validate(arm, reference)
             reference = reference or arm
     guard(initial)
@@ -262,22 +307,40 @@ def finish(out, code, elapsed):
                 a["status"] = "stopped"
     r["elapsed_s"] = round(elapsed, 2)
     cross.save(path, r)
-    summary = {k: r.get(k) for k in ("status", "phase", "elapsed_s", "selected", "limits",
+    summary = {k: r.get(k) for k in ("status", "phase", "elapsed_s", "selected", "limits", "drain_ab", "schedule",
                                      "comparison", "qualification", "runner_sha256", "budget_s")}
     summary["build"] = {k:v for k,v in r.get("build", {}).items() if k != "paths"}
     summary["model_sha256"] = r.get("model", {}).get("sha256")
     summary["runs"] = []
     for a in r["arms"]:
         entry = {k:a.get(k) for k in ("round","policy","status","backend","wired_peak_bytes",
-                                       "rss_peak_mib","memory","startup_s","mtp")}
+                                       "rss_peak_mib","memory","startup_s","mtp","drain")}
         entry["results"] = {k:{f:v for f,v in x.items() if f != "metrics"}
                             for k,x in a["results"].items()}
         summary["runs"].append(entry)
     cross.save(out / "summary.json", summary)
     n = sum(len(a["results"]) for a in r["arms"] if a["round"])
-    lines = [f"# Quick Discovery | {r['status']}", "", f"{n}/{6*len(r['cases'])} requests | "
+    lines = [f"# Quick Discovery | {r['status']}", "", f"{n}/{count_target(r)} requests | "
              f"{elapsed:.1f} s | layers {r.get('selected', 'n/a')}", ""]
-    if r.get("comparison"):
+    if r.get("comparison") and r.get("drain_ab"):
+        lines += ["Hybrid4 MTP on. Paired decode gains. Screening only.", "",
+                  "| Case | Control tok/s | Overlap tok/s | R1 | R2 | Paired median |",
+                  "|---|---:|---:|---:|---:|---:|"]
+        for k,t in r["comparison"].items():
+            m = t["medians"]
+            a,b = [100*(v-1) for v in t["ratios"]["control"]]
+            lines.append(f"| {k} | {m['control']:.2f} | {m['overlap']:.2f} | "
+                         f"{a:+.1f}% | {b:+.1f}% | {t['gain_pct']['control']:+.1f}% |")
+        lines += ["", "Session averages in µs per call, including warmup.",
+                  "", "| Arm | Wait | Setup | Entry | Rest | Streamed wall | Tables used / prepared |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        for arm in r["arms"]:
+            d = arm["drain"]
+            lines.append(f"| R{arm['round']} {arm['policy']} | {d['wait_us']:.1f} | {d['setup_us']:.1f} "
+                         f"| {d['entry_us']:.1f} | {d['rest_us']:.1f} | {d['wall_us']:.1f} "
+                         f"| {d['consumed']} / {d['prepared']} |")
+        lines += ["", "Wait and setup are included in entry. Use wall time and paired throughput to decide."]
+    elif r.get("comparison"):
         lines += ["Median decode (tok/s). Gains use paired round ratios. Exploratory only.",
                   "", "| Case | Hybrid4 | Smart4 | Hybrid8 | vs 4 | vs 8 |",
                   "|---|---:|---:|---:|---:|---:|"]
@@ -307,8 +370,8 @@ def watch(out):
         left = max(0, r["budget_s"]-elapsed)
         rows = [(a, k, v) for a in r["arms"] if a["round"] for k,v in a["results"].items()]
         lines = [f"Quick Discovery   {r['status']}   {r['phase']}",
-                 f"{len(rows)}/{6*len(r['cases'])}   {left//60:02d}:{left%60:02d} left   "
-                 f"Smart4 {r.get('selected', '...')}"]
+                 f"{len(rows)}/{count_target(r)}   {left//60:02d}:{left%60:02d} left   "
+                 f"Layers {r.get('selected', '...')}"]
         journal = out / "wired.jsonl"
         if journal.exists():
             with journal.open("rb") as f:
@@ -342,6 +405,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model", type=Path, default=cross.DEFAULT_MODEL)
     parser.add_argument("--port", type=int, default=18195)
+    parser.add_argument("--drain-ab", action="store_true", help="Hybrid4 MTP on, control/overlap/overlap/control")
     parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
     parser.add_argument("--coding-tokens", type=int, default=256)
     parser.add_argument("--json-tokens", type=int, default=128)
@@ -360,7 +424,8 @@ def main():
         return worker(args)
     args.out.mkdir(parents=True, exist_ok=False)
     cross.save(args.out / "report.json", dict(status="running", phase="start", qualification=False,
-               budget_s=LIMIT, started_unix=time.time(), cases=args.cases, schedule=SCHEDULE,
+               budget_s=LIMIT, started_unix=time.time(), cases=args.cases, drain_ab=args.drain_ab,
+               schedule=DRAIN_SCHEDULE if args.drain_ab else SCHEDULE,
                runner_sha256=engine.digest(__file__), argv=sys.argv, arms=[]))
     print("Quick Discovery | 25 min including build |", args.out, flush=True)
     def cancel(*unused):

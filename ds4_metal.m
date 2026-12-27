@@ -1077,6 +1077,19 @@ static uint64_t g_stream_expert_cache_layer_last_evictions[DS4_METAL_STREAM_EXPE
  * (router readback, cache lookup, reads, staging, encode). Bucket 0 holds
  * decode/verify calls (<= 4 tokens), bucket 1 prefill. Off by default. */
 static int g_kn_layer_cost = -1;
+/* KN-19: one server process per arm, no cross-session buffer ownership. */
+static struct {
+    uint64_t eligible, prepared, consumed;
+    double setup_ms, wait_ms;
+} g_kn_drain;
+static bool kn_drain_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *opt = getenv("DS4_KN_QWEN4_DRAIN_OVERLAP");
+        enabled = opt && strcmp(opt, "1") == 0;
+    }
+    return enabled != 0;
+}
 static uint64_t g_kn_lc_calls[2][DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
 static uint64_t g_kn_lc_tokens[2][DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
 static double g_kn_lc_wall_ms[2][DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER];
@@ -1673,16 +1686,23 @@ static double g_batch_cb_created_ms;
 static double ds4_gpu_now_ms(void);
 static void ds4_gpu_queue_keepalive_start(void);
 static void ds4_gpu_queue_keepalive_stop_thread(void);
-static int ds4_gpu_finish_command_buffer(id<MTLCommandBuffer> cb, int owned, const char *label) {
+/* Optional host-only work must be independent of all in-flight resources.
+ * Its failure never skips the completion protocol or transient cleanup. */
+typedef int (*kn_drain_prepare_fn)(void *);
+static int ds4_gpu_finish_with_prepare(id<MTLCommandBuffer> cb, int owned, const char *label,
+                                        kn_drain_prepare_fn prepare, void *ctx) {
     if (!owned) return 1;
 
     const double t_commit = ds4_gpu_now_ms();
     [cb commit];
+    const int prepared = !prepare || prepare(ctx);
+    const double wait_start = prepare ? ds4_gpu_now_ms() : 0.0;
     int ok = ds4_gpu_wait_pending_command_buffers(label);
     if (!ds4_gpu_wait_command_buffer(cb, label)) {
         ok = 0;
         ds4_gpu_invalidate_zero_prefix_prefill_block_maps();
     }
+    if (prepare) g_kn_drain.wait_ms += ds4_gpu_now_ms() - wait_start;
     if (getenv("DS4_METAL_CB_TIMES")) {
         const double t_done = ds4_gpu_now_ms();
         struct timespec ts_mono;
@@ -1712,7 +1732,11 @@ static int ds4_gpu_finish_command_buffer(id<MTLCommandBuffer> cb, int owned, con
     }
     [g_transient_buffers removeAllObjects];
     ds4_gpu_model_buffer_cache_maybe_evict(label);
-    return ok;
+    return ok && prepared;
+}
+
+static int ds4_gpu_finish_command_buffer(id<MTLCommandBuffer> cb, int owned, const char *label) {
+    return ds4_gpu_finish_with_prepare(cb, owned, label, NULL, NULL);
 }
 
 static int ds4_gpu_device_name_contains(const char *needle);
@@ -4858,6 +4882,10 @@ void ds4_gpu_bench_cache_stats(const char *phase) {
 
 void ds4_gpu_kn_layer_cost_report(const char *label) {
     if (!kn_layer_cost_enabled()) return;
+    fprintf(stderr, "kn-drain enabled=%d eligible=%llu prepared=%llu consumed=%llu setup_ms=%.6f wait_ms=%.6f\n",
+            (int)kn_drain_enabled(), (unsigned long long)g_kn_drain.eligible,
+            (unsigned long long)g_kn_drain.prepared, (unsigned long long)g_kn_drain.consumed,
+            g_kn_drain.setup_ms, g_kn_drain.wait_ms);
     for (uint32_t l = 0; l < DS4_METAL_STREAM_EXPERT_CACHE_MAX_LAYER; l++) {
         if (!g_kn_lc_calls[0][l] && !g_kn_lc_calls[1][l] &&
             !g_stream_expert_cache_layer_hits[l] && !g_stream_expert_cache_layer_misses[l]) continue;
@@ -12015,7 +12043,7 @@ static int ds4_gpu_signal_batch_and_wait_event(const char *label) {
     }
 }
 
-int ds4_gpu_end_commands(void) {
+static int ds4_gpu_end_with_prepare(kn_drain_prepare_fn prepare, void *ctx) {
     if (!g_batch_cb) {
         ds4_gpu_parallel_ffn_reset_state(YES);
         return 0;
@@ -12027,7 +12055,11 @@ int ds4_gpu_end_commands(void) {
     g_batch_has_work = NO;
     g_stream_expert_cache_owned_seq = g_stream_expert_cache_batch_seq;
     g_stream_expert_cache_batch_seq = 0;
-    return ds4_gpu_finish_command_buffer(cb, 1, "command batch");
+    return ds4_gpu_finish_with_prepare(cb, 1, "command batch", prepare, ctx);
+}
+
+int ds4_gpu_end_commands(void) {
+    return ds4_gpu_end_with_prepare(NULL, NULL);
 }
 
 static int ds4_gpu_flash_attn_stage_profile_boundary(
@@ -53739,7 +53771,43 @@ typedef struct {
     double resident_ms, missing_t0;
     bool started, split, missing_mid_submitted;
     qwen4_moe_half_pass *half_pass;
+    __strong id<MTLBuffer> empty_gate, empty_up, empty_down;
 } qwen4_stream_mid_overlap;
+
+/* Allocate only fresh, empty tables. No routing IDs, existing GPU buffers,
+ * cache entries or staging pages may be inspected or changed here. */
+static int kn_prepare_empty_tables(void *ctx) {
+    qwen4_stream_mid_overlap *p = ctx;
+    const NSUInteger n = (NSUInteger)p->table->n_total_expert * sizeof(uint64_t);
+    const double start = ds4_gpu_now_ms();
+    p->empty_gate = [g_device newBufferWithLength:n options:MTLResourceStorageModeShared];
+    p->empty_up = [g_device newBufferWithLength:n options:MTLResourceStorageModeShared];
+    p->empty_down = [g_device newBufferWithLength:n options:MTLResourceStorageModeShared];
+    void *ga = [p->empty_gate contents], *ua = [p->empty_up contents], *da = [p->empty_down contents];
+    if (!ga || !ua || !da) return 0;
+    memset(ga, 0, n);
+    memset(ua, 0, n);
+    memset(da, 0, n);
+    g_kn_drain.prepared++;
+    g_kn_drain.setup_ms += ds4_gpu_now_ms() - start;
+    return 1;
+}
+
+static int kn_drain_control(void *ctx) {
+    (void)ctx;
+    return 1;
+}
+
+static int kn_qwen4_entry_drain(qwen4_stream_mid_overlap *p, bool has_batch, bool has_work) {
+    if (has_batch && has_work && !p->lists && p->n_tokens <= 3u) {
+        const bool overlap = kn_drain_enabled();
+        if (overlap || kn_layer_cost_enabled()) {
+            g_kn_drain.eligible++;
+            return ds4_gpu_end_with_prepare(overlap ? kn_prepare_empty_tables : kn_drain_control, p);
+        }
+    }
+    return ds4_gpu_synchronize();
+}
 
 static int qwen4_stream_mid_before_read(
         void *context, const int32_t *unique_ids,
@@ -53795,15 +53863,24 @@ static int qwen4_stream_mid_before_read(
      * protected from eviction before this callback, and dispatch marks the
      * resident entries inflight until their command buffer completes. */
     const NSUInteger addr_bytes = (NSUInteger)t->n_total_expert * sizeof(uint64_t);
-    snapshot.gate = [g_device newBufferWithLength:addr_bytes options:MTLResourceStorageModeShared];
-    snapshot.up = [g_device newBufferWithLength:addr_bytes options:MTLResourceStorageModeShared];
-    snapshot.down = [g_device newBufferWithLength:addr_bytes options:MTLResourceStorageModeShared];
+    if (p->empty_gate) {
+        snapshot.gate = p->empty_gate;
+        snapshot.up = p->empty_up;
+        snapshot.down = p->empty_down;
+        g_kn_drain.consumed++;
+    } else {
+        snapshot.gate = [g_device newBufferWithLength:addr_bytes options:MTLResourceStorageModeShared];
+        snapshot.up = [g_device newBufferWithLength:addr_bytes options:MTLResourceStorageModeShared];
+        snapshot.down = [g_device newBufferWithLength:addr_bytes options:MTLResourceStorageModeShared];
+    }
     if (!snapshot.gate || !snapshot.up || !snapshot.down) return 0;
     uint64_t *ga = [snapshot.gate contents], *ua = [snapshot.up contents], *da = [snapshot.down contents];
     if (!ga || !ua || !da) return 0;
-    memset(ga, 0, addr_bytes);
-    memset(ua, 0, addr_bytes);
-    memset(da, 0, addr_bytes);
+    if (!p->empty_gate) {
+        memset(ga, 0, addr_bytes);
+        memset(ua, 0, addr_bytes);
+        memset(da, 0, addr_bytes);
+    }
     for (uint32_t u = 0; u < n_unique; u++) {
         const ds4_gpu_stream_expert_cache_entry *e = entries[u];
         if (!e) continue;
@@ -53993,7 +54070,7 @@ int ds4_gpu_qwen4_moe_stream_tensor(
     const int had_batch = g_batch_cb != nil;
     const int timing = ds4_gpu_stream_expert_timing_summary_enabled();
     double t0 = timing ? ds4_gpu_now_ms() : 0.0, sync_ms = 0.0, copy_ms = 0.0;
-    int ok = ds4_gpu_synchronize();
+    int ok = kn_qwen4_entry_drain(&overlap, had_batch, g_batch_has_work);
     if (kn_lc) kn_sync_ms = ds4_gpu_now_ms() - kn_t0;
     if (timing) { sync_ms = ds4_gpu_now_ms() - t0; t0 = ds4_gpu_now_ms(); }
     if (!ok) goto done;
