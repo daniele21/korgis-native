@@ -115,6 +115,8 @@ def main():
             run(["scripts/serve-qwen4.py", "--quiet-host", "--validate-startup",
                  "--model", str(args.model.resolve()), "--out", str(folder),
                  "--ctx", str(args.ctx), "--build-dir", str(out / "build"),
+                 # Distinct port per arm: the previous arm's loopback port stays in TIME_WAIT.
+                 "--port", str(18281 + ("memory", "auto").index(arm)),
                  *(["--profile", "memory"] if arm == "memory" else [])], deadline)
             m = read(folder / "manifest.json")
             if (m["status"] != "smoke_complete" or m["selection"]["requested"] != arm
