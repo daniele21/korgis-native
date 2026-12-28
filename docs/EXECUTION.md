@@ -1,6 +1,6 @@
 # Execution board
 
-Last updated: 2026-12-26
+Last updated: 2026-12-28
 Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. Candidate source import and exploratory physical inference verified; formal provenance, full baseline and release qualification remain open.
 
 ## Working model
@@ -397,5 +397,5 @@ Speed-first user decision supersedes automatic streaming placement. Keep
 Auto and the three explicit streaming profiles opt-in. Test whether resident
 MTP retains the round-one lead over llama.cpp over two mirrored rounds.
 Linux unittest discovery passed 20 tests including default loopback startup,
-bounded pressure and mirrored scheduling. The physical comparison in the
-[runbook](QWEN4-ENGINE-V0.1.md) is pending. No new speed claim.
+bounded pressure and mirrored scheduling.
+[Physical screen](research/2026-12-28-maximum-vs-llama-cpp-m6.md) completed at 4b680db. Maximum led 7/8 paired comparisons, mean decode +4.34%. HTTP default accepted for research. Repeat with more rounds and independent answer scoring before a general performance or quality claim.

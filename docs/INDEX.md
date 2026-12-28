@@ -1,6 +1,6 @@
 # Documentation index
 
-Updated 2026-12-26. This index is the entry point; the technical roadmap and execution board remain canonical for scope and formal gates.
+Updated 2026-12-28. This index is the entry point; the technical roadmap and execution board remain canonical for scope and formal gates.
 
 | Document | Purpose |
 |---|---|
@@ -22,6 +22,8 @@ Updated 2026-12-26. This index is the entry point; the technical roadmap and exe
 | [Historical execution checkpoints](EXECUTION-HISTORY.md) | Preserved chronological checkpoint log |
 
 ## Research by topic
+
+- [Maximum vs llama.cpp on M6, 28 December 2026](research/2026-12-28-maximum-vs-llama-cpp-m6.md) · HTTP default, two mirrored rounds and 16 measurements.
 - [Graph and hardware evidence, Wave 4](research/2026-12-10-wave4bc-graph-resource-evidence.md)
 - [Resource profiling, hardware/graph design](research/2026-12-10-hardware-aware-graph-profiler.md)
 - [Regime, HC and MoE experiments, Wave 5](research/2026-12-10-wave5d-regime-hc-moe.md)

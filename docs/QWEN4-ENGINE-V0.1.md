@@ -1,6 +1,6 @@
 # Qwen4 engine v0.1 — integration candidate
 
-KN-06/08/13/14/15/17/22. Base `437dc200dacfd4883db70c0dcede6f956f193f84`. HTTP maximum is a research default pending physical review. The materialized candidate and subsequent experimental policy are consolidated on main; preserve reference and research branches.
+KN-06/08/13/14/15/17/22. Base `437dc200dacfd4883db70c0dcede6f956f193f84`. Maximum is the HTTP research default. [M6 comparison with llama.cpp](research/2026-12-28-maximum-vs-llama-cpp-m6.md). The materialized candidate and subsequent experimental policy are consolidated on main. Preserve reference and research branches.
 
 ## Selected runtime
 - Same 61.70 GiB Qwen4 GGUF, Metal on Mac18,5 / 32 GiB. Static2 control has MTP disabled.
