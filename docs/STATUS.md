@@ -1,7 +1,7 @@
-# Project status — 2026-12-26
+# Project status — 2026-12-28
 
 ## Goal
-A native Metal-first engine derived from DwarfStar, initially Qwen4-35B-A3B Q4_K routed / BF16-F32 dense, same GGUF, M6 Mac mini 32 GiB. Improve real inference throughput, latency, memory efficiency and stability while preserving model semantics. Suggested material optimization threshold in roadmap: 10% at target bottleneck or meaningful capacity benefit; no pre-approved absolute tok/s. Static2 remains the default. MTP is experimental.
+A native Metal-first engine derived from DwarfStar, initially Qwen4-35B-A3B Q4_K routed / BF16-F32 dense, same GGUF, M6 Mac mini 32 GiB. Improve real inference throughput, latency, memory efficiency and stability while preserving model semantics. Suggested material optimization threshold in roadmap: 10% at target bottleneck or meaningful capacity benefit; no pre-approved absolute tok/s. Maximum is the Qwen4 HTTP default with resident Metal and MTP. CLI and bench retain Static2. [Two mirrored rounds vs llama.cpp](research/2026-12-28-maximum-vs-llama-cpp-m6.md) showed +4.34% mean decode throughput and different text across engines. Quality qualification remains open.
 
 ## Current measured envelope
 Physical Mac18,5: 2 Super, 4 Performance, 6 Efficiency CPU cores, 12 GPU cores, 32 GiB unified memory; 61.70 GiB serialized artifact (66,253,568,128 bytes). Reference pin bcead18b6733f7a18f88660a659490a7e6e1738c. Default research fixture 512 prompt, chunk 128, ctx allocation 2048, teacher-forced decode 256 or 1024, MTP disabled. Phase cache D: target 1 -> 2 GiB including staging, 94 -> 701 experts; 5.41 GiB statics + 0.40 graph + 0.84 staging + 1.16 cache = 7.81 GiB planned (not free RAM/RSS). Recent RSS ~6.79 GiB. Normal decode ~19.7–20.6 tok/s, slow spontaneous ~11–13. Prefill typically 250–285 tok/s. Four-worker Utility/Initiated six pairs, no slow full runs, Utility 20.005 vs 19.944 tok/s mean.

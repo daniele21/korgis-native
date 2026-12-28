@@ -1,6 +1,6 @@
 # Execution board
 
-Last updated: 2026-12-26
+Last updated: 2026-12-28
 Canonical technical scope: [ROADMAP.md](ROADMAP.md). This board owns task dependencies, readiness and execution status. IDs are permanent. Candidate source import and exploratory physical inference verified; formal provenance, full baseline and release qualification remain open.
 
 ## Working model
@@ -376,3 +376,26 @@ naturally. Track the JSON OFF slowdown and the code ON time to first token.
 Only documentation and sanitized measurements changed on this design branch.
 The runtime still rejects positive Qwen4 full-layer counts. No Hybrid
 performance result, release qualification or activation is implied.
+
+## KN-06/07/19 · Qwen4 HTTP startup selection · 2026-12-28
+
+Owner Codex, feature/qwen4-auto-m6 from bbad5e92867c4a306fe6b7796dcf01db536a7575.
+Hypothesis: a one-time placement decision can use measured headroom to choose
+Hybrid8/4 or Static2 without changing the model or the reference benchmarks.
+Exit requires verified placement, strict guards, MTP counters and equal greedy
+outputs vs Static2. Physical M6 validation pending. No release promotion.
+
+Offline Linux checks: 18 tests passed via python3 -m unittest discover -s tests
+-p 'test_qwen4_auto.py' and the cross-runtime suite (7 + 11). Launcher self-test
+passed. Synthetic loopback covered all three placements. See the
+[validation runbook](QWEN4-ENGINE-V0.1.md#http-placement-and-validation).
+
+## KN-06/07/19/22 · Maximum resident HTTP default · 2026-12-28
+
+Codex, PR #5, feature/qwen4-auto-m6 from 3ed33b5ae77ea9b7ca1076cffe66230edacab825.
+Speed-first user decision supersedes automatic streaming placement. Keep
+Auto and the three explicit streaming profiles opt-in. Test whether resident
+MTP retains the round-one lead over llama.cpp over two mirrored rounds.
+Linux unittest discovery passed 20 tests including default loopback startup,
+bounded pressure and mirrored scheduling.
+[Physical screen](research/2026-12-28-maximum-vs-llama-cpp-m6.md) completed at 4b680db. Maximum led 7/8 paired comparisons, mean decode +4.34%. HTTP default accepted for research. Repeat with more rounds and independent answer scoring before a general performance or quality claim.

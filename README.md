@@ -23,7 +23,15 @@
   <a href="docs/INDEX.md">Documentation</a>
 </p>
 
-## Same model. Same hardware. Better execution.
+## Qwen4 on M6 · Maximum vs llama.cpp
+
+The Qwen4 HTTP launcher now defaults to **Maximum** (resident Metal, MTP on, 4096 context). With the same GGUF on a 32 GiB Mac mini M6, Korgis Native averaged **35.10 vs 33.64 tok/s** across eight requests per engine (+4.34%). It led in seven of eight comparisons across two mirrored rounds. Outputs differed across engines and three workloads reached their token limits. This measures generation speed only.
+
+[Results and per-request data](docs/research/2026-12-28-maximum-vs-llama-cpp-m6.md) · [Launch and reproduce](docs/QWEN4-ENGINE-V0.1.md)
+
+Use `--profile memory` for Static2, `balanced` or `performance` for hybrid streaming, or `auto` for memory-based selection. CLI and bench retain Static2.
+
+### Earlier comparison with DwarfStar
 
 ![Matched physical decode comparison: DwarfStar 17.09 tok/s mean, Korgis Native 20.09 tok/s mean, +2.32% paired median, two slow reference trials versus none in the candidate.](docs/figures/readme-performance.svg)
 
@@ -31,7 +39,7 @@ On a physical **Apple M6 Mac mini with 32 GiB unified memory**, six matched pair
 
 This is a fixed, teacher-forced workload using the same mixed Q4_K/BF16/F32 GGUF, not a general speedup or quality claim. The two slow reference trials contribute to the mean difference. The paired median is the more conservative comparison.
 
-> **Project status:** active physical research, not a release-qualified engine. The default branch consolidates the latest materialized static2 integration candidate, optional cold-grow research policy and previous experiments. Formal qualification, Korgis integration and any change of runtime defaults remain open.
+> **Project status:** active physical research. Production qualification and Korgis control-plane integration remain open.
 
 [Physical results](docs/research/2026-12-11-p0-physical-results.md) · [Current status](docs/STATUS.md) · [M6 optimization plan](docs/research/QWEN4-M6-UPSTREAM-OPTIMIZATION-PLAN.md) · [Research dashboard source](https://github.com/daniele21/experiments/tree/feature/qwen4-native-evidence/experiments/local-inference-efficiency/web)
 
