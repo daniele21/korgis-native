@@ -389,3 +389,13 @@ Offline Linux checks: 18 tests passed via python3 -m unittest discover -s tests
 -p 'test_qwen4_auto.py' and the cross-runtime suite (7 + 11). Launcher self-test
 passed. Synthetic loopback covered all three placements. See the
 [validation runbook](QWEN4-ENGINE-V0.1.md#http-placement-and-validation).
+
+## KN-06/07/19/22 · Maximum resident HTTP default · 2026-12-28
+
+Codex, PR #5, feature/qwen4-auto-m6 from 3ed33b5ae77ea9b7ca1076cffe66230edacab825.
+Speed-first user decision supersedes automatic streaming placement. Keep
+Auto and the three explicit streaming profiles opt-in. Test whether resident
+MTP retains the round-one lead over llama.cpp over two mirrored rounds.
+Linux unittest discovery passed 20 tests including default loopback startup,
+bounded pressure and mirrored scheduling. The physical comparison in the
+[runbook](QWEN4-ENGINE-V0.1.md) is pending. No new speed claim.

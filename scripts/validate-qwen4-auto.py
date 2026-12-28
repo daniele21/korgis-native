@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build once, compare strict Static2 and default HTTP startup under one deadline."""
+"""Build once, compare strict Static2 and automatic streaming placement under one deadline."""
 import argparse
 import json
 import os
@@ -117,7 +117,7 @@ def main():
                  "--ctx", str(args.ctx), "--build-dir", str(out / "build"),
                  # Distinct port per arm: the previous arm's loopback port stays in TIME_WAIT.
                  "--port", str(18281 + ("memory", "auto").index(arm)),
-                 *(["--profile", "memory"] if arm == "memory" else [])], deadline)
+                 "--profile", arm], deadline)
             m = read(folder / "manifest.json")
             if (m["status"] != "smoke_complete" or m["selection"]["requested"] != arm
                     or m["worker_audit"].get("pool_threads") != 4):

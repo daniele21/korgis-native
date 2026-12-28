@@ -1,4 +1,5 @@
 """One startup decision for the inventoried M6. Never resize a live cache."""
+import os
 import re
 import subprocess
 
@@ -42,6 +43,11 @@ def choose(requested, ctx, policy, force, host, headroom):
     limits = {"balanced": 13, "performance": 15}
     if ctx == 8192:
         limits = {k: v + 1 for k, v in limits.items()}
+    if requested == "maximum":
+        if policy != "static" or host["pressure_level"] not in (1, 2):
+            raise ValueError("maximum requires resident-compatible startup")
+        return dict(requested=requested, selected=requested, placement="resident",
+                    mtp=True, direct_layers=None, reason="maximum speed, no expert streaming")
     if requested not in ("auto", *LAYERS) or ctx not in engine.PROFILE["context"]["allowed"]:
         raise ValueError("unsupported profile or context")
     if host["pressure_level"] != 1 and not (force and host["pressure_level"] == 2):
@@ -69,6 +75,12 @@ def choose(requested, ctx, policy, force, host, headroom):
 
 def configure(decision, policy, smoke=False):
     n = decision["direct_layers"]
+    if decision["placement"] == "resident":
+        env = {k:v for k,v in os.environ.items() if not k.startswith(("DS4_", "KN_"))}
+        env["DS4_QWEN4_MTP_PREFILL"] = "off"
+        if smoke:
+            env["DS4_KN_REQ_TELEMETRY"] = "1"
+        return mtp.mtp_flags("server"), env
     flags = ["--ssd-streaming-full-layers", str(n)] if n else []
     flags += mtp.mtp_flags("server", bool(n))
     env = engine.profile_env(policy)
@@ -91,3 +103,20 @@ def audit(raw, decision):
     if len(hits) != 1 or int(hits[0][0]) != n or int(hits[0][1]) <= 0 or hits[0][2] != "additive":
         raise RuntimeError("hybrid placement not confirmed")
     return dict(direct_layers=n, direct_bytes=int(hits[0][1]), lock=hits[0][3])
+
+
+def maximum_guard(base, events, journal=None):
+    """Observe warnings, allow one transient critical episode per live server."""
+    reg = engine.load_module("speed_guard", "scripts/run-qwen4-regression-local.py")
+    window = reg.CriticalWindow(10, events, lambda: None)
+    live = lambda: False
+
+    def begin(proc):
+        nonlocal live
+        live = lambda: proc.poll() is None
+
+    guard = reg.local.observed_guard(base, True, journal,
+        pressure_gate=lambda h: window.observe(h, "maximum", running=live()))
+    guard.begin = begin
+    guard.finish = window.finish
+    return guard

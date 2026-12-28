@@ -137,9 +137,9 @@ def verify_build(build):
     return meta
 
 
-def schedule(profiles, rounds):
+def schedule(profiles, rounds, maximum=False):
     """Two mirrored rounds, rotating the starting profile between pairs."""
-    arms = [p + "_" + m for p in profiles for m in ("off", "on")]
+    arms = [p + "_" + m for p in profiles for m in (("on",) if maximum else ("off", "on"))]
     orders = []
     for i in range(rounds):
         start = (i // 2) % len(arms)
@@ -364,6 +364,8 @@ def run_arm(args, arm, report, identity, guard, initial, *, specs=None,
             proc = subprocess.Popen(cmd, cwd=exe.parent if profile != "llama" else dest,
                                     env=env, stdout=stream, stderr=subprocess.STDOUT,
                                     start_new_session=not supervised)
+            if getattr(args, "maximum", False):
+                guard.begin(proc)
             while time.monotonic() - start < 300:
                 check()
                 try:
@@ -551,7 +553,8 @@ def campaign(args):
     build = verify_build(args.build_dir)
     args.out.mkdir(parents=True, exist_ok=False)
     print("Results:", args.out, flush=True)
-    orders = schedule(args.profiles, 1 if args.mode == "probe" else args.rounds)
+    maximum = getattr(args, "maximum", False)
+    orders = schedule(args.profiles, 1 if args.mode == "probe" else args.rounds, maximum)
     report = dict(mode=args.mode, status="running", qualification=False, schedule=orders,
                   argv=sys.argv, runner_sha256=engine.digest(__file__), model_sha256=None,
                   context=4096, build=build, arms=[], memory_policy="strict",
@@ -559,7 +562,7 @@ def campaign(args):
     save(args.out / "report.json", report)
     try:
         initial = base.host()
-        guard = local.observed_guard(base, False, args.out / "memory.jsonl")
+        guard = local.observed_guard(base, maximum, args.out / "memory.jsonl")
         guard(initial)
         report["before"] = local.snapshot(base)
         print("Verifying shared GGUF SHA-256 with F_NOCACHE", flush=True)
@@ -571,7 +574,17 @@ def campaign(args):
                 print(f"[{ri}/{len(orders)}] {name}", flush=True)
                 arm = {"name": name, "round": ri, "status": "running"}
                 report["arms"].append(arm)
-                run_arm(args, arm, report, identity, guard, initial)
+                if maximum:
+                    import qwen4_auto
+                    report["memory_policy"] = "speed_transient_critical_10s"
+                    speed = qwen4_auto.maximum_guard(base, arm.setdefault("critical_events", []),
+                                                    args.out / "memory.jsonl")
+                    try:
+                        run_arm(args, arm, report, identity, speed, initial)
+                    finally:
+                        speed.finish()
+                else:
+                    run_arm(args, arm, report, identity, guard, initial)
                 save(args.out / "report.json", report)
         report["status"] = args.mode + "_complete_review_required"
     except BaseException as exc:
@@ -597,17 +610,21 @@ def main():
     source.add_argument("--build-llama", action="store_true", help="compile pinned llama.cpp with CMake")
     parser.add_argument("--model", default=DEFAULT_MODEL, type=Path)
     parser.add_argument("--profiles", choices=PROFILES, nargs="+", default=list(PROFILES[:3]))
+    parser.add_argument("--maximum", action="store_true",
+                        help="Resident llama.cpp and Korgis, MTP on, mirrored order")
     parser.add_argument("--rounds", default=2, type=int, choices=(2, 4, 6))
     parser.add_argument("--port", type=int, default=18195)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.maximum:
+        args.profiles = ["llama", "native"]
     if not 1024 <= args.port <= 65535 or len(set(args.profiles)) != len(args.profiles):
         parser.error("use distinct profiles and an unprivileged port")
     if args.mode != "prepare" and (args.build_llama or args.llama_server):
         parser.error("choose the llama-server during prepare")
     args.llama_server = args.llama_server or os.getenv("LLAMA_SERVER_BIN") or "llama-server"
     if args.mode == "plan":
-        print(json.dumps({"screen": schedule(args.profiles, args.rounds), "budget": BUDGET,
+        print(json.dumps({"screen": schedule(args.profiles, args.rounds, args.maximum), "budget": BUDGET,
                           "dwarfstar": UPSTREAM, "gguf_sha256": MODEL_SHA}, indent=2))
         return
     if os.getenv("GITHUB_ACTIONS"):

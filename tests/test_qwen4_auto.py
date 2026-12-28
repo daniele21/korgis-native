@@ -77,13 +77,15 @@ class Auto(unittest.TestCase):
                               " sys.exit()\n" + SERVER.replace('{"id":"qwen4-35b-a3b-chat"}',
                               '{"id":"qwen4-35b-a3b-chat"},{"id":"qwen4-35b-a3b-reasoner"}'))
             binary.chmod(0o700)
-            for size in (12, 14, 18):
+            for size in (12, 14, 18, 20):
                 with socket.socket() as sock:
                     sock.bind(("127.0.0.1", 0))
                     port = sock.getsockname()[1]
                 folder = root / str(size)
                 argv = ["serve", "--quiet-host", "--validate-startup", "--model", str(binary),
                         "--out", str(folder), "--port", str(port), "--build-dir", td]
+                if size != 20:
+                    argv += ["--profile", "auto"]
                 with (patch.object(sys, "argv", argv), patch.object(Path, "home", return_value=root),
                       patch.object(engine, "host_check"), patch.object(engine, "busy"),
                       patch.object(engine, "verify_build", return_value=(root, {"revision":"test"})),
@@ -94,7 +96,35 @@ class Auto(unittest.TestCase):
                       patch.object(auto, "probe", return_value=size * auto.GIB)):
                     serve.main()
                 m = json.loads((folder / "manifest.json").read_text())
+                if size == 20:
+                    self.assertEqual(m["selection"]["placement"], "resident")
+                    self.assertEqual(m["context"], 4096)
+                    self.assertTrue(m["mtp"])
+                    self.assertNotIn("worker_audit", m)
+                    self.assertEqual(m["status"], "smoke_complete")
+                    continue
                 self.assertEqual(m["selection"], pick(size))
                 self.assertEqual(m["status"], "smoke_complete")
                 self.assertEqual(m["worker_audit"]["pool_threads"], 4)
                 self.assertEqual(len(validate.read(folder / "requests.json")), 3)
+
+
+    def test_maximum_schedule(self):
+        from test_qwen4_cross_runtime import bench
+        self.assertEqual(bench.schedule(["llama", "native"], 2, True),
+                         [["llama_on", "native_on"], ["native_on", "llama_on"]])
+
+    def test_speed_guard(self):
+        from unittest.mock import Mock
+        events = []
+        guard = auto.maximum_guard(serve.base, events)
+        critical = dict(HOST, pressure_level=4)
+        with patch.object(serve.base, "host", side_effect=[critical, critical, HOST, critical]):
+            with self.assertRaises(RuntimeError):
+                guard(HOST)
+            guard.begin(Mock(poll=lambda: None))
+            guard(HOST)
+            guard(HOST)
+            self.assertEqual(events[0]["status"], "recovered_while_running")
+            with self.assertRaises(RuntimeError):
+                guard(HOST)
