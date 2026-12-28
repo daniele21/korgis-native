@@ -16,6 +16,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 import qwen4_engine as engine
+import qwen4_auto as auto
 base = engine.load_module("kn_guard", "scripts/run-local-baseline.py")
 PROFILE = engine.PROFILE
 ALIASES = {"qwen4-35b-a3b-chat", "qwen4-35b-a3b-reasoner"}
@@ -95,6 +96,9 @@ def worker_audit(raw):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--profile", choices=["auto", *auto.LAYERS], default="auto")
+    parser.add_argument("--validate-startup", action="store_true",
+                        help="Run bounded local smoke requests and exit (validation runner only)")
     parser.add_argument("--model", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--build-dir", type=Path)
@@ -112,6 +116,8 @@ def main():
         parser.error("--model, --out, --build-dir and --quiet-host required")
     if not 1024 <= args.port <= 65535 or not 1 <= args.max_seconds <= 43200:
         parser.error("invalid port or bounded lifetime")
+    if args.validate_startup and args.force:
+        parser.error("validation requires strict guards")
     engine.host_check()
     model, out = args.model.resolve(), args.out.resolve()
     if not model.is_file() or model.stat().st_size != PROFILE["model"]["bytes"]:
@@ -156,7 +162,13 @@ def main():
             report["binary_sha256"] = base.digest(binary)
             report["source_sha256"] = {name: base.digest(source / name) for name in
                                        ("ds4.c", "ds4_metal.m", "ds4_server.c", "metal/qwen4.metal")}
-            env = engine.profile_env(args.cache_policy)
+            current = observe_memory(initial, samples, force=args.force)
+            decision = auto.choose(args.profile, args.ctx, args.cache_policy, args.force,
+                                   current, auto.probe())
+            extra, env = auto.configure(decision, args.cache_policy, args.validate_startup)
+            report.update(selection=decision, mtp=decision["mtp"], extra_flags=extra)
+            save()
+            print("KN_PROFILE=" + json.dumps(decision), flush=True)
             report["worker_config"] = {k: env[k] for k in (engine.THREADS, engine.QOS)}
             help_text = subprocess.run([str(binary), "--help"], cwd=source, env=env,
                                        capture_output=True, text=True, timeout=30)
@@ -166,13 +178,13 @@ def main():
                          "--ssd-streaming-cache-experts", "--prefill-chunk"):
                 if flag not in help_output:
                     raise RuntimeError("server help missing " + flag)
-            cmd = [str(binary), *engine.profile_flags(model), "--ctx", str(args.ctx),
+            cmd = [str(binary), *engine.profile_flags(model), *extra, "--ctx", str(args.ctx),
                    "--host", "127.0.0.1", "--port", str(args.port)]
             engine.busy()
             observe_memory(initial, samples, force=args.force)
             with (out / "server.log").open("w") as log:
                 proc = subprocess.Popen(cmd, cwd=source, env=env, stdout=log,
-                                        stderr=subprocess.STDOUT, start_new_session=True)
+                                        stderr=subprocess.STDOUT, start_new_session=not args.validate_startup)
                 url = f"http://127.0.0.1:{args.port}/v1/models"
                 start = time.monotonic()
                 ready = False
@@ -193,11 +205,29 @@ def main():
                 plans = base.parse_cache_plans(raw)
                 if not plans or plans[-1]["cache_experts"] != PROFILE["cache"]["effective_experts"]:
                     raise RuntimeError("admitted 2 GiB expert capacity not confirmed")
+                report["placement_audit"] = auto.audit(raw, decision)
                 report["cache_policy_audit"] = engine.audit_cache_policy(raw,args.cache_policy,allow_empty=True)
                 report.update(status="running", pid=proc.pid, aliases=sorted(ids), effective_cache=plans[-1])
                 save()
                 print(f"KN_HTTP_READY=http://127.0.0.1:{args.port}/v1", flush=True)
                 print("KN_HTTP_MANIFEST=" + str(out / "manifest.json"), flush=True)
+                if args.validate_startup:
+                    with subprocess.Popen([sys.executable, str(ROOT / "scripts/validate-qwen4-auto.py"),
+                                           "--client", str(out)]) as client:
+                        try:
+                            while client.poll() is None:
+                                observe_memory(initial, samples)
+                                if proc.poll() is not None or time.monotonic() - start >= args.max_seconds:
+                                    raise RuntimeError("validation server stopped or expired")
+                                time.sleep(.25)
+                            if client.returncode or proc.poll() is not None:
+                                raise RuntimeError("validation request failed")
+                            observe_memory(initial, samples)
+                            report["status"] = "smoke_complete"
+                            return
+                        finally:
+                            if client.poll() is None:
+                                client.kill()
                 while proc.poll() is None and time.monotonic() - start < args.max_seconds:
                     observe_memory(initial, samples, force=args.force)
                     with (out / "server.log").open("rb") as observed:
@@ -218,7 +248,15 @@ def main():
             raise
         finally:
             if proc is not None:
-                base.stop(proc)
+                if args.validate_startup:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                else:
+                    base.stop(proc)
             raw = (out / "server.log").read_text(errors="replace") if (out / "server.log").exists() else ""
             try:
                 report["worker_audit"] = worker_audit(raw)

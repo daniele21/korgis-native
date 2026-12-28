@@ -1,13 +1,48 @@
 # Qwen4 engine v0.1 — integration candidate
 
-KN-06/08/13/14/15/17/22. Base `437dc200dacfd4883db70c0dcede6f956f193f84`. No production default or release promotion. The materialized candidate and subsequent experimental policy are consolidated on main; preserve reference and research branches.
+KN-06/08/13/14/15/17/22. Base `437dc200dacfd4883db70c0dcede6f956f193f84`. HTTP auto is a research default pending physical review. The materialized candidate and subsequent experimental policy are consolidated on main; preserve reference and research branches.
 
 ## Selected runtime
-- Same 61.70 GiB Qwen4 GGUF, Metal on Mac18,5 / 32 GiB, no MTP.
+- Same 61.70 GiB Qwen4 GGUF, Metal on Mac18,5 / 32 GiB. Static2 control has MTP disabled.
 - Ordered resident bitmap, four persistent Utility workers, chunk 128, static 2 GiB cache including staging (701 experts).
-- Static serving is the default, distinct from the original phase-D one-frontier benchmark. Engine-lifetime cold-grow is an explicit research-only opt-in in the current profile; no populated shrink. Safe per-request shrink/retention is a separate task.
+- The default HTTP launcher selects placement once at startup. CLI and bench remain Static2. Engine-lifetime cold-grow is an explicit research-only opt-in in the current profile; no populated shrink. Safe per-request shrink/retention is a separate task.
 - No MoE Down/GDN candidate, no new quantization, no controller, no cache 4–12 GiB default.
 - Source is materialized once, then committed; builds archive that committed source. Serving consumes a prebuilt, hash-checked binary and never applies patches.
+
+## HTTP placement and validation
+
+The guarded launcher defaults to `--profile auto`. After artifact verification,
+estimate available bytes from vm_stat as free plus the smaller of inactive
+and file-backed pages. This is a heuristic, not a reservation. The page
+categories can include anonymous memory. Native admission remains authoritative.
+
+| Profile | Direct layers | MTP | Auto threshold at 4096 / 8192 |
+|---|---:|---|---|
+| performance | 8 | exact sampling, prefill off | 15 / 16 GiB |
+| balanced | 4 | exact sampling, prefill off | 13 / 14 GiB |
+| memory | 0 | off | otherwise |
+
+Thresholds are provisional. The prior Hybrid screen used context 4096.
+Auto chooses memory for existing swap, missing estimates, cold-grow or
+research warning override. Explicit hybrid requires strict static policy.
+An explicit profile bypasses the estimate only. A strict guard breach or
+rejected placement stops the process. There is no live resizing or retry.
+See selection and placement_audit in manifest.json. The top-level profile
+is the underlying Static2 build identity.
+
+On an exclusive M6 with KN_MODEL and a fresh KN_OUT outside the checkout:
+
+```bash
+python3 scripts/validate-qwen4-auto.py --model "$KN_MODEL" --out "$KN_OUT" --quiet-host
+```
+
+The 1500 second deadline includes the clean build and two launches on port
+8081, first memory then default. Each gets the same three greedy requests.
+Inspect report.json and each arm's manifest.json, requests.json, server.log
+and host-samples.json. pass_hybrid requires equal token counts and visible
+text hashes, native placement and worker audits and MTP cycle evidence.
+pass_static_only checks the conservative path alone. This is a startup
+screen, not a paired speed, long-context or quality qualification.
 
 ## Operator steps
 The source materialization was committed at `3503e37418943afd360a7971e22c88c0735f27ed` by [one-shot publication](https://github.com/daniele21/korgis-native/actions/runs/49096048908), after offline validation [49095282054](https://github.com/daniele21/korgis-native/actions/runs/49095282054). No runtime patching or prepare is required. The first M6 validation [49095473235](https://github.com/daniele21/local-runner-infra/actions/runs/49095473235) stopped before materialization because ds4-server was already active. Never stop another process to obtain a benchmark slot.

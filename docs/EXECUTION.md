@@ -376,3 +376,16 @@ naturally. Track the JSON OFF slowdown and the code ON time to first token.
 Only documentation and sanitized measurements changed on this design branch.
 The runtime still rejects positive Qwen4 full-layer counts. No Hybrid
 performance result, release qualification or activation is implied.
+
+## KN-06/07/19 · Qwen4 HTTP startup selection · 2026-12-28
+
+Owner Codex, feature/qwen4-auto-m6 from bbad5e92867c4a306fe6b7796dcf01db536a7575.
+Hypothesis: a one-time placement decision can use measured headroom to choose
+Hybrid8/4 or Static2 without changing the model or the reference benchmarks.
+Exit requires verified placement, strict guards, MTP counters and equal greedy
+outputs vs Static2. Physical M6 validation pending. No release promotion.
+
+Offline Linux checks: 18 tests passed via python3 -m unittest discover -s tests
+-p 'test_qwen4_auto.py' and the cross-runtime suite (7 + 11). Launcher self-test
+passed. Synthetic loopback covered all three placements. See the
+[validation runbook](QWEN4-ENGINE-V0.1.md#http-placement-and-validation).
